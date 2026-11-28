@@ -272,8 +272,9 @@ async def test_self_verification_requires_supervised_reason():
     actor = uuid4()
     row = booking(registered_by_user_id=actor)
     use_case, store, _, _, _ = confirmation_setup(row)
-    with pytest.raises(ValidationError):
-        await use_case.execute(row.quote_id, actor)
+    with pytest.raises(ValidationError, match="motivo de al menos 10 caracteres"):
+        await use_case.execute(row.quote_id, actor, may_verify_own_receipt=True)
+    store.finalize.assert_not_awaited()
     await use_case.execute(
         row.quote_id,
         actor,

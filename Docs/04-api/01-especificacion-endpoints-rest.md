@@ -1613,7 +1613,7 @@ Fachada transaccional de PC-05. Las rutas `/quotes`, `/quotes/{id}/pay-advance` 
 | `POST /manual-bookings/{quote_id}/refund` | action REQUEST/CONFIRM, reason >= 10 caracteres | 200: REFUND_PENDING/REFUNDED; 409 transición inválida |
 | `GET /manual-bookings/{quote_id}/contract` | UUID | 200: filename y pdf_base64; 404 sin contrato |
 
-Todas requieren JWT de cuenta activa ENCARGADO/SUPERADMIN. Errores: 401 sin sesión, 403 rol insuficiente, 422 validación. Autoverificación requiere SUPERADMIN y motivo; sin excepción retorna 422. ADVANCE_PERCENT aplica solo a servicios. Comprobante máximo 5 MiB y validación por contenido.
+Todas requieren JWT de cuenta activa ENCARGADO/SUPERADMIN. Errores: 401 sin sesión, 403 rol insuficiente, 422 validación. Autoverificación (ENCARGADO o SUPERADMIN) requiere `override_reason` de al menos 10 caracteres; sin excepción retorna 422. ADVANCE_PERCENT aplica solo a servicios. Comprobante máximo 5 MiB y validación por contenido.
 
 Campos y estados completos: [Flujo administrativo](03-flujo-manual-entregable.md). Contrato ISSUED queda pendiente de firma; no representa una transferencia ni envío automático al cliente.
 
