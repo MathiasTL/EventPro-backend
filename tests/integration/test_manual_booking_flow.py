@@ -290,7 +290,7 @@ async def test_rbac_denies_manual_flow(scenario, role, status):
     assert result.status_code == status
 
 
-async def test_self_verification_needs_superadmin_reason(scenario):
+async def test_self_verification_needs_reason_for_superadmin(scenario):
     client, _, payload, headers, _ = scenario
     assert (await register(client, payload, headers["SUPERADMIN"])).status_code == 201
     assert (await confirm(client, payload, headers["SUPERADMIN"])).status_code == 422
@@ -301,6 +301,27 @@ async def test_self_verification_needs_superadmin_reason(scenario):
         override_reason="Excepción supervisada para demostración",
     )
     assert result.status_code == 200, result.text
+
+
+async def test_encargado_self_verification_requires_and_records_reason(scenario):
+    client, _, payload, headers, _ = scenario
+    reason = "Verificación propia con respaldo del supervisor"
+    assert (await register(client, payload, headers["ENCARGADO"])).status_code == 201
+    assert (await confirm(client, payload, headers["ENCARGADO"])).status_code == 422
+    result = await confirm(client, payload, headers["ENCARGADO"], override_reason=reason)
+    assert result.status_code == 200, result.text
+    async with get_sessionmaker()() as session:
+        audit = (
+            await session.execute(
+                text(
+                    "SELECT new_values FROM audit_logs "
+                    "WHERE action='AUDIT_PAYMENT' AND entity_id=:id"
+                ),
+                {"id": result.json()["payment_id"]},
+            )
+        ).scalar_one()
+    assert audit["override_reason"] == reason
+    assert audit["self_verified"] is True
 
 
 async def test_expired_quote_cannot_create_reservation(scenario):

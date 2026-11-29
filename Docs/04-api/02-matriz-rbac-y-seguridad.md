@@ -245,4 +245,4 @@ Esta matriz y la [Especificación de Endpoints REST](01-especificacion-endpoints
 | `POST /manual-bookings/{quote_id}/refund` | Sí | Sí | - | - | Adelanto sin reserva, motivo/referencia |
 | `GET /manual-bookings/{quote_id}/contract` | Sí | Sí | - | - | Contrato emitido; sin enlace público |
 
-Autoverificación excepcional requiere SUPERADMIN y override_reason (10..500 caracteres), auditado. Sobrecupo exige motivo y no autoriza inventario inexistente. Se consulta rol/estado vigentes en BD de US-23. Tests HTTP unitarios instalan tests.auth_support.install; integración crea cuentas reales en BD efímera.
+Autoverificación excepcional (ENCARGADO o SUPERADMIN) requiere override_reason (10..500 caracteres), auditado en `AUDIT_PAYMENT` con `self_verified`. Sobrecupo exige motivo y no autoriza inventario inexistente. Se consulta rol/estado vigentes en BD de US-23. Tests HTTP unitarios instalan tests.auth_support.install; integración crea cuentas reales en BD efímera.
