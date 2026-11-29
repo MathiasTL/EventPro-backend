@@ -42,6 +42,11 @@ class SqlAlchemyPaymentRepository:
             existing.audited_by_user_id = payment.audited_by_user_id
             existing.audited_at = payment.audited_at
             existing.audit_notes = payment.audit_notes
+            existing.mp_payment_id = payment.mp_payment_id
+            existing.mp_date_approved = payment.mp_date_approved
+            existing.manual_review_reason = (
+                payment.manual_review_reason.value if payment.manual_review_reason else None
+            )
         if self._commit_on_save:
             await self._session.commit()
         else:

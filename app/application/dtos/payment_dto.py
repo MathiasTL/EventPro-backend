@@ -6,6 +6,8 @@ from decimal import Decimal
 from uuid import UUID
 
 from app.domain.entities.payment import (
+    ManualReviewReason,
+    Payment,
     PaymentAuditStatus,
     PaymentConcept,
     PaymentMethod,
@@ -49,6 +51,36 @@ class PaymentReadDTO:
     audited_at: datetime | None
     audit_notes: str | None
     created_at: datetime
+    has_evidence: bool = True
+    mp_payment_id: str | None = None
+    mp_date_approved: datetime | None = None
+    manual_review_reason: ManualReviewReason | None = None
+
+    @classmethod
+    def from_entity(cls, item: Payment) -> "PaymentReadDTO":
+        return cls(
+            payment_id=item.id,
+            quote_id=item.quote_id,
+            concept=item.concept,
+            payment_method=item.payment_method,
+            amount=item.amount.amount,
+            validation_status=item.validation_status,
+            audit_status=item.audit_status,
+            event_id=item.event_id,
+            transaction_reference=item.transaction_reference,
+            rejection_reason=item.rejection_reason,
+            verified_by_user_id=item.verified_by_user_id,
+            verified_at=item.verified_at,
+            registered_by_user_id=item.registered_by_user_id,
+            audited_by_user_id=item.audited_by_user_id,
+            audited_at=item.audited_at,
+            audit_notes=item.audit_notes,
+            created_at=item.created_at,
+            has_evidence=item.evidence_path is not None,
+            mp_payment_id=item.mp_payment_id,
+            mp_date_approved=item.mp_date_approved,
+            manual_review_reason=item.manual_review_reason,
+        )
 
 
 @dataclass(frozen=True)

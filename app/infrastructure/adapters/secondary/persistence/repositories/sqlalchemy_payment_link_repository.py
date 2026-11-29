@@ -1,0 +1,44 @@
+"""Repositorio de links de pago con SQLAlchemy; la transacción es del llamador."""
+
+from uuid import UUID
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.domain.entities.payment_link import PaymentLink
+from app.domain.exceptions.resource_exceptions import ResourceNotFoundError
+from app.infrastructure.adapters.secondary.persistence.mappers.payment_link_mapper import (
+    payment_link_to_domain,
+    payment_link_to_model,
+)
+from app.infrastructure.adapters.secondary.persistence.models.payment_link_model import (
+    PaymentLinkModel,
+)
+
+
+class SqlAlchemyPaymentLinkRepository:
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def add(self, link: PaymentLink) -> PaymentLink:
+        self._session.add(payment_link_to_model(link))
+        await self._session.flush()
+        return link
+
+    async def save(self, link: PaymentLink) -> PaymentLink:
+        row = await self._session.get(PaymentLinkModel, link.id)
+        if row is None:
+            raise ResourceNotFoundError("Link de pago no encontrado")
+        row.status = link.status.value
+        row.voided_at = link.voided_at
+        await self._session.flush()
+        return link
+
+    async def get_by_quote_id(
+        self, quote_id: UUID, *, for_update: bool = False
+    ) -> PaymentLink | None:
+        query = select(PaymentLinkModel).where(PaymentLinkModel.quote_id == quote_id)
+        if for_update:
+            query = query.with_for_update()
+        row = await self._session.scalar(query.execution_options(populate_existing=True))
+        return payment_link_to_domain(row) if row is not None else None

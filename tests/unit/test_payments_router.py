@@ -1,4 +1,6 @@
 from collections.abc import Iterator, Sequence
+from datetime import UTC, datetime
+from decimal import Decimal
 from uuid import UUID, uuid4
 
 import httpx
@@ -19,12 +21,14 @@ from app.core.config import get_settings
 from app.core.security import create_access_token
 from app.domain.entities.audit_log import AuditLog
 from app.domain.entities.payment import (
+    ManualReviewReason,
     Payment,
     PaymentAuditStatus,
     PaymentConcept,
     PaymentMethod,
     PaymentValidationStatus,
 )
+from app.domain.value_objects.money import Money
 from app.domain.value_objects.role import Role
 from app.infrastructure.di import containers
 from app.main import create_app
@@ -132,6 +136,7 @@ def web_app() -> Iterator[FastAPI]:
         repo
     )
     app.dependency_overrides[containers.get_evidence_storage] = lambda: storage
+    app.state.payment_repository = repo
     yield app
     app.dependency_overrides.clear()
 
@@ -334,3 +339,70 @@ async def test_refund_rejects_the_unspecified_method(web_app: FastAPI) -> None:
             json={"refund_method": PaymentMethod.UNSPECIFIED.value},
         )
     assert response.status_code == 422
+
+
+async def test_register_advance_payment_rejects_the_mercado_pago_method(web_app: FastAPI) -> None:
+    """Spec 10: MERCADO_PAGO solo lo registra el sistema al confirmar el pago del link."""
+
+    data, files = _multipart()
+    data["payment_method"] = PaymentMethod.MERCADO_PAGO.value
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=web_app), base_url="http://test"
+    ) as client:
+        response = await client.post(ADVANCE_PATH, headers=authorization(), data=data, files=files)
+    assert response.status_code == 422
+    assert "MERCADO_PAGO" in response.text
+
+
+async def test_refund_rejects_the_mercado_pago_method(web_app: FastAPI) -> None:
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=web_app), base_url="http://test"
+    ) as client:
+        response = await client.patch(
+            f"{PATH}/{uuid4()}/refund",
+            headers=authorization(),
+            json={"refund_method": PaymentMethod.MERCADO_PAGO.value},
+        )
+    assert response.status_code == 422
+
+
+async def test_mercado_pago_payment_shows_its_data_and_has_no_evidence(web_app: FastAPI) -> None:
+    approved_at = datetime(2026, 12, 1, 15, 30, tzinfo=UTC)
+    payment = Payment.from_mercado_pago(
+        quote_id=uuid4(),
+        amount=Money(Decimal("12.50")),
+        mp_payment_id="1234567890",
+        mp_date_approved=approved_at,
+    )
+    payment.require_manual_approval(ManualReviewReason.CONFLICT)
+    await web_app.state.payment_repository.save(payment)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=web_app), base_url="http://test"
+    ) as client:
+        detail = await client.get(f"{PATH}/{payment.id}", headers=authorization())
+        listing = await client.get(PATH, headers=authorization())
+        evidence = await client.get(f"{PATH}/{payment.id}/evidence", headers=authorization())
+    assert detail.status_code == 200, detail.text
+    body = detail.json()
+    assert body["payment_method"] == "MERCADO_PAGO"
+    assert body["has_evidence"] is False
+    assert body["mp_payment_id"] == "1234567890"
+    assert datetime.fromisoformat(body["mp_date_approved"]) == approved_at
+    assert body["manual_review_reason"] == "CONFLICT"
+    assert listing.json()["items"][0]["has_evidence"] is False
+    assert evidence.status_code == 404
+    assert "evidencia" in evidence.json()["detail"]
+
+
+async def test_manual_payment_reports_its_evidence(web_app: FastAPI) -> None:
+    data, files = _multipart()
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=web_app), base_url="http://test"
+    ) as client:
+        created = await client.post(ADVANCE_PATH, headers=authorization(), data=data, files=files)
+        detail = await client.get(f"{PATH}/{created.json()['payment_id']}", headers=authorization())
+    body = detail.json()
+    assert body["has_evidence"] is True
+    assert body["mp_payment_id"] is None
+    assert body["mp_date_approved"] is None
+    assert body["manual_review_reason"] is None

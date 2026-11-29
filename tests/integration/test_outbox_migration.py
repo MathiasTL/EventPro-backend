@@ -95,7 +95,10 @@ def test_revision_chain_is_linear_from_0003() -> None:
     receipt_revision = script.get_revision("0011_payment_receipt")
     assert receipt_revision is not None
     assert receipt_revision.down_revision == "0010_quote_cancellation_reason"
-    assert script.get_heads() == ["0011_payment_receipt"]
+    mercado_pago_revision = script.get_revision("0012_mercado_pago_link")
+    assert mercado_pago_revision is not None
+    assert mercado_pago_revision.down_revision == "0011_payment_receipt"
+    assert script.get_heads() == ["0012_mercado_pago_link"]
 
 
 def test_upgrade_adds_columns_and_default_and_downgrade_restores_them(database_url: str) -> None:

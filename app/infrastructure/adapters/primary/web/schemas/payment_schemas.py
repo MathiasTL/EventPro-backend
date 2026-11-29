@@ -8,6 +8,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.domain.entities.payment import (
+    ManualReviewReason,
     PaymentAuditStatus,
     PaymentConcept,
     PaymentMethod,
@@ -47,6 +48,19 @@ class PaymentReadResponse(BaseModel):
     audited_at: datetime | None
     audit_notes: str | None
     created_at: datetime
+    has_evidence: bool = Field(
+        description="False en pagos de Mercado Pago: no hay imagen y se muestran sus datos."
+    )
+    mp_payment_id: str | None = Field(
+        default=None, description="Id del pago en Mercado Pago.", examples=["1234567890"]
+    )
+    mp_date_approved: datetime | None = Field(
+        default=None, description="Fecha en que Mercado Pago aprobó el pago."
+    )
+    manual_review_reason: ManualReviewReason | None = Field(
+        default=None,
+        description="Por qué el adelanto necesita a un encargado (sobrecupo, conflicto, etc.).",
+    )
 
 
 class PaymentPageResponse(BaseModel):
