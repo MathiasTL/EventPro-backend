@@ -85,7 +85,7 @@ class ConfirmManualBookingUseCase:
             or len(self_verification_reason.strip()) < 10
         ):
             raise ValidationError(
-                "Verificar un comprobante propio requiere una excepción supervisada"
+                "Verificar un comprobante propio requiere un motivo de al menos 10 caracteres"
             )
         if booking.payment_status not in ("PENDING_VERIFICATION", "REQUIRES_MANUAL_APPROVAL"):
             raise ValidationError("El pago no está pendiente de verificación")

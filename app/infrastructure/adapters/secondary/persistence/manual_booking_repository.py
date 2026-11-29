@@ -370,6 +370,7 @@ class SqlAlchemyManualBookingStore:
                     "validation_status": payment.validation_status.value,
                     "event_id": str(event_id),
                     "override_reason": override_reason,
+                    "self_verified": booking.registered_by_user_id == user_id,
                 },
             )
         )

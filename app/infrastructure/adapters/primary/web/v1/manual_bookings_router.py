@@ -207,7 +207,8 @@ async def confirm_booking(
             context.user_id,
             approve_overbooking=payload.approve_overbooking,
             self_verification_reason=payload.override_reason,
-            may_verify_own_receipt=context.role is Role.SUPERADMIN,
+            # Staff already restricts this route to ENCARGADO and SUPERADMIN.
+            may_verify_own_receipt=True,
         )
         return response(booking)
     except InvalidPaymentStateError as exc:
