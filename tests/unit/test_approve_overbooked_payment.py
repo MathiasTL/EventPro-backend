@@ -13,6 +13,7 @@ from app.application.dtos.override_dto import (
     ApproveOverbookedInput,
     OverbookedDecision,
 )
+from app.application.ports.output.quote_event_port import QuoteEventResult
 from app.application.services.audit_service import AuditService
 from app.application.use_cases.payment.approve_overbooked_payment import (
     ApproveOverbookedPaymentUseCase,
@@ -183,7 +184,7 @@ def test_approve_without_event_id_creates_event_skipping_availability() -> None:
     payments.get_by_id.return_value = payment
     created = uuid4()
     provisioner = AsyncMock()
-    provisioner.ensure_event.return_value = created
+    provisioner.ensure_event.return_value = QuoteEventResult(created, None)
     contracts = AsyncMock()
     use_case = ApproveOverbookedPaymentUseCase(
         payments, AuditService(AsyncMock()), AsyncMock(), contracts, provisioner

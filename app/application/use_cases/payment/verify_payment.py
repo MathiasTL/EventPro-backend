@@ -6,6 +6,7 @@ from app.application.dtos.payment_dto import VerifyPaymentDTO, VerifyPaymentInpu
 from app.application.ports.output.contract_port import IContractIssuer
 from app.application.ports.output.payment_repository_port import IPaymentRepositoryPort
 from app.application.ports.output.quote_event_port import IQuoteEventProvisioner
+from app.application.use_cases.payment.review_reasons import review_reason_for
 from app.domain.entities.payment import PaymentConcept, PaymentValidationStatus
 from app.domain.exceptions.payment_exceptions import InvalidPaymentStateError
 from app.domain.exceptions.resource_exceptions import ResourceNotFoundError, ValidationError
@@ -43,10 +44,12 @@ class VerifyPaymentUseCase:
                         raise InvalidPaymentStateError(
                             "El adelanto no está pendiente de verificación."
                         )
-                    event_id = await events.ensure_event(payment.quote_id)
+                    created = await events.ensure_event(payment.quote_id)
+                    event_id = created.event_id
                     if event_id is None:
-                        # RN-04: sin cupo el adelanto queda para aprobación manual de sobrecupo.
-                        payment.require_manual_approval()
+                        # RN-04: sin cupo el adelanto queda para aprobación manual; el motivo
+                        # decide si al aprobar hay que revalidar el cupo (C6).
+                        payment.require_manual_approval(review_reason_for(created.availability))
                         await self._payments.save(payment)
                         return VerifyPaymentDTO(
                             payment_id=payment.id,

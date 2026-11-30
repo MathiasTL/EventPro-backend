@@ -26,6 +26,8 @@ class ApproveOverbookedInput:
     decided_by_user_id: UUID
     notes: str | None = None
     event_id: UUID | None = None
+    # Obligatoria para aprobar un adelanto cuyo horario sigue en CONFLICT (C6).
+    resolution_note: str | None = None
 
 
 @dataclass(frozen=True)

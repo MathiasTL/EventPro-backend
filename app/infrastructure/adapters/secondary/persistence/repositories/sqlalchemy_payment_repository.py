@@ -4,7 +4,8 @@ from collections.abc import Sequence
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Select, func, select
+from sqlalchemy import Select, func, inspect, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.dtos.payment_dto import PaymentFilters
@@ -111,3 +112,42 @@ class SqlAlchemyPaymentRepository:
         result = await self._session.execute(stmt)
         row = result.scalar_one_or_none()
         return payment_to_domain(row) if row is not None else None
+
+    async def find_verified_advance(self, quote_id: UUID) -> Payment | None:
+        stmt = (
+            select(PaymentModel)
+            .where(
+                PaymentModel.quote_id == quote_id,
+                PaymentModel.concept == PaymentConcept.ADVANCE.value,
+                PaymentModel.validation_status == PaymentValidationStatus.VERIFIED.value,
+            )
+            .order_by(PaymentModel.created_at)
+            .limit(1)
+        )
+        row = await self._session.scalar(stmt)
+        return payment_to_domain(row) if row is not None else None
+
+    async def get_by_mp_payment_id(self, mp_payment_id: str) -> Payment | None:
+        stmt = select(PaymentModel).where(PaymentModel.mp_payment_id == mp_payment_id)
+        row = await self._session.scalar(stmt.execution_options(populate_existing=True))
+        return payment_to_domain(row) if row is not None else None
+
+    async def insert_if_absent(self, payment: Payment) -> bool:
+        if payment.mp_payment_id is None:
+            raise ValueError("insert_if_absent solo aplica a pagos con mp_payment_id")
+        model = payment_to_model(payment)
+        values = {
+            attr.columns[0].key: getattr(model, attr.key)
+            for attr in inspect(PaymentModel).column_attrs
+            if getattr(model, attr.key) is not None
+        }
+        stmt = (
+            insert(PaymentModel)
+            .values(**values)
+            .on_conflict_do_nothing(index_elements=[PaymentModel.mp_payment_id])
+            .returning(PaymentModel.id)
+        )
+        inserted = await self._session.scalar(stmt)
+        if self._commit_on_save:
+            await self._session.commit()
+        return inserted is not None
