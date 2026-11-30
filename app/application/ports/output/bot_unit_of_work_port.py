@@ -22,6 +22,7 @@ from app.application.ports.output.client_repository_port import IClientRepositor
 from app.application.ports.output.conversation_link_repository_port import (
     IConversationLinkRepositoryPort,
 )
+from app.application.ports.output.payment_repository_port import IPaymentRepositoryPort
 from app.application.use_cases.messaging.enqueue_message import EnqueueMessage
 
 
@@ -43,6 +44,8 @@ class BotTransaction:
     check_payment: ICheckPaymentPort | None = None
     # Teléfono del cliente para responderle fuera de su turno (pago por webhook o cron).
     clients: IClientRepositoryPort | None = None
+    # Lectura del adelanto: corrige la sesión si el aviso de un pago no la llegó a actualizar.
+    payments: IPaymentRepositoryPort | None = None
 
 
 # Abre la unidad de trabajo: confirma al salir sin error y revierte si el bloque falla.

@@ -32,6 +32,10 @@ class ProcessOutcome:
     review_reason: ManualReviewReason | None = None
     contract_issued: bool = False
     voided_quote_ids: tuple[UUID, ...] = ()
+    # El mensaje al cliente se encoló en la transacción del pago; quien llama no lo repite.
+    client_notified: bool = False
+    # Conversación del cliente, cuando se encontró al encolar el mensaje.
+    conversation_id: int | None = None
 
     @property
     def retryable(self) -> bool:

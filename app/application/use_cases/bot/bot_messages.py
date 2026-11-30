@@ -59,15 +59,22 @@ PAYMENT_NOT_REFLECTED = (
 PAYMENT_NOT_FOUND_HANDOFF = (
     "Seguimos sin ver tu pago, así que te comunico con un encargado para revisarlo contigo 🙌"
 )
-PAYMENT_DUPLICATE_HANDOFF = (
+PAYMENT_DUPLICATE = (
     "🧾 Tu adelanto ya figura pagado, así que un encargado revisará este pago contigo para "
     "evitar un cobro doble."
+)
+PAYMENT_DUPLICATE_FOLLOW_UP = (
+    "🧾 Tu adelanto ya figura pagado y un encargado está revisando el pago adicional para "
+    'devolvértelo. Escribe "asesor" si quieres hablar con un encargado.'
+)
+PAYMENT_IN_REVIEW_FOLLOW_UP = (
+    "🙌 Tu pago está en revisión: un encargado está confirmando tu fecha y te escribirá en "
+    'breve. Escribe "asesor" si quieres hablar con un encargado.'
 )
 PAYMENT_LINK_UNAVAILABLE = (
     "😔 En este momento no pudimos generar tu link de pago. Puedes pagar el adelanto por Yape, "
     "Plin o transferencia:"
 )
-PAYMENT_LINK_HANDOFF = "Un encargado te acompañará con el pago de tu adelanto 🙌"
 PAYMENT_LINK_EXPIRED = (
     '⏳ Tu link de pago ya venció. Si quieres pagar por Yape o transferencia, escribe "Yape", o '
     '"asesor" para hablar con un encargado.'

@@ -1,4 +1,8 @@
-"""Comprobante de pago por WhatsApp en ambos motores: registro, derivación y errores."""
+"""Comprobante de pago por WhatsApp en ambos motores: registro, aviso al encargado y errores.
+
+Desde la fase 7 un comprobante no deriva (spec 10, 4.5): el encargado recibe
+``payment.attention_required`` y el bot sigue en la conversación.
+"""
 
 from typing import Any
 from uuid import UUID
@@ -68,6 +72,18 @@ def _handoffs(bot: BotHarness) -> list[Any]:
     return [e for e in bot.publisher.events if e.event.value == "handoff.requested"]
 
 
+async def _assert_manager_told_and_bot_kept(bot: BotHarness, payment_id: UUID | None) -> None:
+    (notice,) = bot.attention.notices
+    assert notice.reason.value == "RECEIPT_RECEIVED"
+    assert notice.quote_id == _quote_id(bot)
+    assert notice.payment_id == payment_id
+    assert notice.conversation_id == CONVERSATION_ID
+    assert _handoffs(bot) == []
+    assert bot.messaging.statuses == []
+    assert _link(bot).handoff_reason is None
+    assert await bot.sessions.get(CONVERSATION_ID) is not None
+
+
 async def _send_receipt(bot: BotHarness, text: str = "") -> str:
     add_receipt_file(bot)
     return await bot.say(text, attachments=(receipt_attachment(),))
@@ -76,28 +92,35 @@ async def _send_receipt(bot: BotHarness, text: str = "") -> str:
 # --- Comprobante válido ----------------------------------------------------------------------
 
 
-async def test_a_valid_receipt_registers_the_advance_and_hands_off(paid_bot: BotHarness) -> None:
+async def test_a_valid_receipt_registers_the_advance_and_tells_the_manager(
+    paid_bot: BotHarness,
+) -> None:
     reply = await _send_receipt(paid_bot)
 
     assert reply == texts.RECEIPT_REGISTERED
     assert paid_bot.register_receipt.registered == [(_quote_id(paid_bot), "evidence/receipt-1.png")]
     assert paid_bot.storage.stored == {"evidence/receipt-1.png": b"\x89PNG-receipt"}
-    link = _link(paid_bot)
-    assert link.handoff_reason is HandoffReason.PAYMENT_RECEIPT
-    assert link.handoff_summary is not None
-    assert link.handoff_summary.endswith("Comprobante de pago recibido")
-    assert link.handoff_summary.startswith("Cotización ")
-    (handoff,) = _handoffs(paid_bot)
-    assert handoff.data["handoff_reason"] == "PAYMENT_RECEIPT"
-    assert paid_bot.messaging.statuses == [(CONVERSATION_ID, ConversationStatus.HUMAN)]
-    assert await paid_bot.sessions.get(CONVERSATION_ID) is None
+    await _assert_manager_told_and_bot_kept(paid_bot, paid_bot.register_receipt.payment_ids[0])
+
+
+async def test_after_the_receipt_the_menu_answers_that_it_is_in_review() -> None:
+    bot = await _menu_bot()
+    await _send_receipt(bot)
+    assert await bot.say("¿ya está?") == texts.PAYMENT_IN_REVIEW_FOLLOW_UP
+
+
+async def test_asking_for_a_person_after_the_receipt_hands_off() -> None:
+    bot = await _menu_bot()
+    await _send_receipt(bot)
+    assert await bot.say("quiero hablar con un asesor") == texts.HANDOFF_REQUESTED
+    assert bot.messaging.statuses == [(CONVERSATION_ID, ConversationStatus.HUMAN)]
 
 
 async def test_a_receipt_with_a_caption_is_still_a_receipt(paid_bot: BotHarness) -> None:
     await _send_receipt(paid_bot, "aquí está mi pago")
 
     assert len(paid_bot.register_receipt.registered) == 1
-    assert _link(paid_bot).handoff_reason is HandoffReason.PAYMENT_RECEIPT
+    assert paid_bot.attention.reasons == ["RECEIPT_RECEIVED"]
 
 
 async def test_a_pdf_receipt_is_accepted_and_the_first_valid_attachment_wins(
@@ -110,7 +133,7 @@ async def test_a_pdf_receipt_is_accepted_and_the_first_valid_attachment_wins(
     await paid_bot.say("", attachments=(audio, pdf, receipt_attachment(3)))
 
     assert len(paid_bot.register_receipt.registered) == 1
-    assert _link(paid_bot).handoff_reason is HandoffReason.PAYMENT_RECEIPT
+    assert paid_bot.attention.reasons == ["RECEIPT_RECEIVED"]
 
 
 async def test_the_log_of_a_registered_receipt_carries_no_file_or_text(
@@ -165,6 +188,7 @@ async def test_an_invalid_file_asks_to_resend_and_registers_nothing(paid_bot: Bo
     assert paid_bot.register_receipt.registered == []
     assert paid_bot.messaging.statuses == []
     assert _handoffs(paid_bot) == []
+    assert paid_bot.attention.notices == []
     # La sesión sigue esperando el comprobante y el siguiente archivo válido se registra.
     await _send_receipt(paid_bot)
     assert len(paid_bot.register_receipt.registered) == 1
@@ -197,7 +221,7 @@ async def test_an_attachment_that_is_not_an_image_or_pdf_asks_to_resend(
 
 
 @pytest.mark.parametrize("error", [MessagingUnavailableError("caído"), None])
-async def test_an_unavailable_download_still_hands_off_without_a_payment(
+async def test_an_unavailable_download_still_tells_the_manager_without_a_payment(
     paid_bot: BotHarness, error: Exception | None
 ) -> None:
     if error is not None:
@@ -209,11 +233,11 @@ async def test_an_unavailable_download_still_hands_off_without_a_payment(
     assert reply == texts.RECEIPT_REGISTERED
     assert paid_bot.register_receipt.registered == []
     assert paid_bot.storage.stored == {}
-    assert _link(paid_bot).handoff_reason is HandoffReason.PAYMENT_RECEIPT
-    assert len(_handoffs(paid_bot)) == 1
+    # El encargado ve el archivo en la conversación aunque no se haya podido guardar.
+    await _assert_manager_told_and_bot_kept(paid_bot, None)
 
 
-async def test_an_active_advance_is_not_duplicated_but_still_hands_off(
+async def test_an_active_advance_is_not_duplicated_but_still_tells_the_manager(
     paid_bot: BotHarness,
 ) -> None:
     paid_bot.register_receipt.error = ResourceInUseError("ya hay un adelanto")
@@ -223,7 +247,7 @@ async def test_an_active_advance_is_not_duplicated_but_still_hands_off(
     assert reply == texts.RECEIPT_REGISTERED
     assert paid_bot.register_receipt.registered == []
     assert paid_bot.storage.deleted == ["evidence/receipt-1.png"]
-    assert _link(paid_bot).handoff_reason is HandoffReason.PAYMENT_RECEIPT
+    await _assert_manager_told_and_bot_kept(paid_bot, None)
 
 
 async def test_a_database_failure_deletes_the_stored_file_and_follows_the_error_path(

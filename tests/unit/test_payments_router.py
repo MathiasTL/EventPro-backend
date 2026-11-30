@@ -53,6 +53,7 @@ class FakePaymentRepository:
         return self._items.get(payment_id)
 
     async def list_for_payment(self, filters: PaymentFilters) -> Sequence[Payment]:
+        self.last_filters = filters
         start = (max(1, filters.page) - 1) * max(1, filters.page_size)
         return tuple(self._items.values())[start : start + filters.page_size]
 
@@ -291,6 +292,25 @@ async def test_list_payments_paginates(web_app: FastAPI) -> None:
     assert response.status_code == 200
     assert response.json()["total"] == 2
     assert len(response.json()["items"]) == 1
+
+
+async def test_list_payments_passes_the_attention_filter(web_app: FastAPI) -> None:
+    repo = FakePaymentRepository()
+    web_app.dependency_overrides[containers.get_list_payments_use_case] = lambda: (
+        ListPaymentsUseCase(repo)
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=web_app), base_url="http://test"
+    ) as client:
+        default = await client.get(PATH, headers=authorization())
+        assert repo.last_filters.attention is False
+        response = await client.get(PATH, headers=authorization(), params={"attention": "true"})
+        forbidden = await client.get(
+            PATH, headers=authorization(Role.OPERADOR), params={"attention": "true"}
+        )
+    assert default.status_code == response.status_code == 200
+    assert repo.last_filters.attention is True
+    assert forbidden.status_code == 403
 
 
 async def test_audit_balance_payment_records_audit_log(web_app: FastAPI) -> None:

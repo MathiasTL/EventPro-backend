@@ -1,4 +1,8 @@
-"""BotPaymentNotifier: el cliente recibe la respuesta cuando su pago llega por webhook o cron."""
+"""BotPaymentNotifier: la sesión del bot cuando el pago llega por webhook o cron (fases 6 y 7).
+
+El mensaje al pagador ya salió en la transacción del pago; el notificador solo deja la sesión en
+el paso correcto y avisa a los clientes de los links anulados. Nunca deriva.
+"""
 
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
@@ -6,21 +10,18 @@ from uuid import UUID, uuid4
 import pytest
 from structlog.testing import capture_logs
 
-from app.application.dtos.messaging_dto import ConversationStatus
 from app.application.dtos.payment_link_dto import PaymentCheckResult, PaymentCheckStatus
 from app.application.dtos.payment_process_dto import ProcessOutcome, ProcessStatus
 from app.application.use_cases.bot import bot_messages as texts
-from app.application.use_cases.bot import bot_payments as payments
 from app.application.use_cases.bot.agent_session import AgentSession
 from app.application.use_cases.bot.bot_session import BotSession, BotStep
 from app.application.use_cases.bot.payment_notifications import BotPaymentNotifier
-from app.domain.entities.conversation_link import ConversationLink, HandoffReason
+from app.domain.entities.conversation_link import ConversationLink
 from app.domain.entities.payment import PaymentValidationStatus
 from tests.application.agent_support import ScriptedLanguageModel, call, say
 from tests.application.bot_support import (
     CONVERSATION_ID,
     HAPPY_PATH,
-    PHONE,
     BotHarness,
     FakeLock,
 )
@@ -28,17 +29,16 @@ from tests.application.test_conversation_agent import QUOTE_ARGS
 
 
 def _notifier(bot: BotHarness, *, lock: FakeLock | None = None) -> BotPaymentNotifier:
-    return BotPaymentNotifier(
-        unit_of_work=bot._unit_of_work,
-        sessions=bot.sessions,
-        messaging=bot.messaging,  # type: ignore[arg-type]
-        handoffs=bot.use_case._handoffs,
-        lock=lock,
-    )
+    return BotPaymentNotifier(unit_of_work=bot._unit_of_work, sessions=bot.sessions, lock=lock)
 
 
 def _outcome(status: ProcessStatus, quote_id: UUID, **changes: object) -> ProcessOutcome:
-    values: dict = {"status": status, "mp_payment_id": "123", "quote_id": quote_id}
+    values: dict = {
+        "status": status,
+        "mp_payment_id": "123",
+        "quote_id": quote_id,
+        "payment_id": uuid4(),
+    }
     values.update(changes)
     return ProcessOutcome(**values)
 
@@ -58,20 +58,38 @@ async def _menu_session(bot: BotHarness) -> BotSession:
     return session
 
 
-def _count(bot: BotHarness, text: str) -> int:
-    return sum(1 for body in bot.sent if body == text)
+async def _agent_quote(bot: BotHarness) -> UUID:
+    await bot.say("sí, confirmo")
+    stored = await bot.sessions.get(CONVERSATION_ID)
+    assert stored is not None
+    return UUID(str(stored["quote_id"]))
 
 
-async def test_an_approved_payment_from_the_webhook_reaches_the_client() -> None:
+def _agent_bot() -> BotHarness:
+    model = ScriptedLanguageModel([call("create_quote", **QUOTE_ARGS), say("Paga con el link.")])
+    return BotHarness(model=model, payments=True)
+
+
+@pytest.mark.parametrize(
+    ("status", "step"),
+    [
+        (ProcessStatus.VERIFIED, BotStep.PAYMENT_APPROVED),
+        (ProcessStatus.DUPLICATE, BotStep.PAYMENT_APPROVED),
+        (ProcessStatus.MANUAL_REVIEW, BotStep.PAYMENT_IN_REVIEW),
+    ],
+)
+async def test_the_menu_session_moves_to_the_right_step_without_sending(
+    status: ProcessStatus, step: BotStep
+) -> None:
     bot = BotHarness(payments=True)
     quote_id = await _menu_quote(bot)
+    before = list(bot.sent)
 
-    await _notifier(bot).notify_outcome(_outcome(ProcessStatus.VERIFIED, quote_id))
+    await _notifier(bot).notify_outcome(_outcome(status, quote_id))
 
-    assert bot.sent[-1] == texts.PAYMENT_APPROVED
-    (message,) = [m for m in bot.outbox.messages.values() if m.payload == {"body": bot.sent[-1]}]
-    assert message.recipient == PHONE
-    assert (await _menu_session(bot)).step is BotStep.PAYMENT_APPROVED
+    # El mensaje salió con el pago (misma transacción); aquí no se envía nada.
+    assert bot.sent == before
+    assert (await _menu_session(bot)).step is step
     assert bot.messaging.statuses == []
 
 
@@ -80,16 +98,11 @@ async def test_already_paid_after_the_cron_does_not_repeat_the_approval() -> Non
     quote_id = await _menu_quote(bot)
     await _notifier(bot).notify_outcome(_outcome(ProcessStatus.VERIFIED, quote_id))
 
-    # El mismo pago entra después por "ya pagué": el proceso responde ALREADY_PROCESSED.
-    assert bot.payment_check is not None
-    bot.payment_check.results = [PaymentCheckResult(PaymentCheckStatus.ALREADY_APPROVED)]
-    reply = await bot.say("ya pagué")
-
-    assert reply == texts.PAYMENT_APPROVED_FOLLOW_UP
-    assert _count(bot, texts.PAYMENT_APPROVED) == 1
+    assert await bot.say("ya pagué") == texts.PAYMENT_APPROVED_FOLLOW_UP
+    assert texts.PAYMENT_APPROVED not in bot.sent
 
 
-async def test_already_paid_while_waiting_and_then_the_cron_sends_nothing_more() -> None:
+async def test_already_paid_while_waiting_and_then_the_cron_changes_nothing() -> None:
     bot = BotHarness(payments=True)
     quote_id = await _menu_quote(bot)
     assert bot.payment_check is not None
@@ -97,7 +110,6 @@ async def test_already_paid_while_waiting_and_then_the_cron_sends_nothing_more()
     assert await bot.say("ya pagué") == texts.PAYMENT_APPROVED
     before = list(bot.sent)
 
-    # El cron procesa el mismo pago después: ALREADY_PROCESSED no avisa.
     await _notifier(bot).notify_outcome(
         _outcome(
             ProcessStatus.ALREADY_PROCESSED,
@@ -107,7 +119,7 @@ async def test_already_paid_while_waiting_and_then_the_cron_sends_nothing_more()
     )
 
     assert bot.sent == before
-    assert _count(bot, texts.PAYMENT_APPROVED) == 1
+    assert (await _menu_session(bot)).step is BotStep.PAYMENT_APPROVED
 
 
 @pytest.mark.parametrize(
@@ -119,61 +131,61 @@ async def test_already_paid_while_waiting_and_then_the_cron_sends_nothing_more()
         ProcessStatus.GATEWAY_UNAVAILABLE,
     ],
 )
-async def test_outcomes_that_registered_nothing_send_nothing(status: ProcessStatus) -> None:
+async def test_outcomes_that_registered_nothing_change_nothing(status: ProcessStatus) -> None:
     bot = BotHarness(payments=True)
     quote_id = await _menu_quote(bot)
-    before = list(bot.sent)
     await _notifier(bot).notify_outcome(_outcome(status, quote_id))
-    assert bot.sent == before
+    assert (await _menu_session(bot)).step is BotStep.AWAITING_PAYMENT
 
 
-@pytest.mark.parametrize(
-    ("status", "reply", "note"),
-    [
-        (ProcessStatus.MANUAL_REVIEW, texts.PAYMENT_CONFIRMING, payments.PAYMENT_REVIEW_NOTE),
-        (ProcessStatus.DUPLICATE, texts.PAYMENT_DUPLICATE_HANDOFF, payments.PAYMENT_DUPLICATE_NOTE),
-    ],
-)
-async def test_payments_for_review_hand_the_conversation_off(
-    status: ProcessStatus, reply: str, note: str
-) -> None:
+async def test_a_payment_that_could_not_be_recorded_does_not_move_the_session() -> None:
+    """Moneda distinta de PEN: revisión manual sin pago guardado (no hay id)."""
+
     bot = BotHarness(payments=True)
     quote_id = await _menu_quote(bot)
-
-    await _notifier(bot).notify_outcome(_outcome(status, quote_id))
-
-    assert bot.sent[-1] == reply
-    assert bot.messaging.statuses == [(CONVERSATION_ID, ConversationStatus.HUMAN)]
-    link = bot.links.links[CONVERSATION_ID]
-    assert link.handoff_reason is HandoffReason.PAYMENT_RECEIPT
-    assert note in (link.handoff_summary or "")
-    assert await bot.sessions.get(CONVERSATION_ID) is None
+    await _notifier(bot).notify_outcome(
+        _outcome(ProcessStatus.MANUAL_REVIEW, quote_id, payment_id=None)
+    )
+    assert (await _menu_session(bot)).step is BotStep.AWAITING_PAYMENT
 
 
-async def test_the_handoff_survives_a_gateway_failure() -> None:
+async def test_the_session_of_another_quote_is_left_alone() -> None:
     bot = BotHarness(payments=True)
     quote_id = await _menu_quote(bot)
-    bot.messaging.fail = True
-    with capture_logs() as logs:
-        await _notifier(bot).notify_outcome(_outcome(ProcessStatus.MANUAL_REVIEW, quote_id))
-    assert bot.sent[-1] == texts.PAYMENT_CONFIRMING
-    assert any(e["event"] == "payment_notice_handoff_status_failed" for e in logs)
-
-
-async def test_the_agent_session_learns_about_the_approval() -> None:
-    model = ScriptedLanguageModel([call("create_quote", **QUOTE_ARGS), say("Paga con el link.")])
-    bot = BotHarness(model=model, payments=True)
-    await bot.say("sí, confirmo")
-    stored = await bot.sessions.get(CONVERSATION_ID)
-    assert stored is not None
-    quote_id = UUID(str(stored["quote_id"]))
+    session = await _menu_session(bot)
+    session.quote_id = str(uuid4())
+    await bot.sessions.save(CONVERSATION_ID, session.to_dict())
 
     await _notifier(bot).notify_outcome(_outcome(ProcessStatus.VERIFIED, quote_id))
 
+    assert (await _menu_session(bot)).step is BotStep.AWAITING_PAYMENT
+
+
+async def test_the_agent_session_learns_about_the_approval_once() -> None:
+    bot = _agent_bot()
+    quote_id = await _agent_quote(bot)
+
+    for _ in range(2):
+        await _notifier(bot).notify_outcome(_outcome(ProcessStatus.VERIFIED, quote_id))
+
     session = AgentSession.from_dict(await bot.sessions.get(CONVERSATION_ID) or {})
     assert session is not None
-    assert session.history[-1].content == texts.PAYMENT_APPROVED
-    assert bot.sent[-1] == texts.PAYMENT_APPROVED
+    assert session.payment_state == "APPROVED"
+    notes = [m for m in session.history if m.content == texts.PAYMENT_APPROVED]
+    assert len(notes) == 1
+    assert texts.PAYMENT_APPROVED not in bot.sent
+
+
+async def test_the_agent_session_learns_about_the_review() -> None:
+    bot = _agent_bot()
+    quote_id = await _agent_quote(bot)
+
+    await _notifier(bot).notify_outcome(_outcome(ProcessStatus.MANUAL_REVIEW, quote_id))
+
+    session = AgentSession.from_dict(await bot.sessions.get(CONVERSATION_ID) or {})
+    assert session is not None
+    assert session.payment_state == "IN_REVIEW"
+    assert session.history[-1].content == texts.PAYMENT_CONFIRMING
 
 
 async def test_a_voided_link_offers_another_date_to_the_menu_client() -> None:
@@ -192,12 +204,8 @@ async def test_a_voided_link_offers_another_date_to_the_menu_client() -> None:
 
 
 async def test_a_voided_link_is_told_to_the_agent_client() -> None:
-    model = ScriptedLanguageModel([call("create_quote", **QUOTE_ARGS), say("Paga con el link.")])
-    bot = BotHarness(model=model, payments=True)
-    await bot.say("sí, confirmo")
-    stored = await bot.sessions.get(CONVERSATION_ID)
-    assert stored is not None
-    quote_id = UUID(str(stored["quote_id"]))
+    bot = _agent_bot()
+    quote_id = await _agent_quote(bot)
 
     await _notifier(bot).notify_outcome(
         _outcome(ProcessStatus.VERIFIED, uuid4(), voided_quote_ids=(quote_id,))
@@ -209,7 +217,7 @@ async def test_a_voided_link_is_told_to_the_agent_client() -> None:
     assert session.history[-1].content == texts.PAYMENT_LINK_VOIDED
 
 
-async def test_without_a_conversation_nothing_is_sent() -> None:
+async def test_without_a_conversation_nothing_happens() -> None:
     bot = BotHarness(payments=True)
     with capture_logs() as logs:
         await _notifier(bot).notify_outcome(_outcome(ProcessStatus.VERIFIED, uuid4()))
@@ -225,7 +233,7 @@ async def test_a_conversation_without_client_is_skipped() -> None:
     )
     link.link_quote(quote_id, at=datetime.now(UTC))
     bot.links.put(link)
-    await _notifier(bot).notify_outcome(_outcome(ProcessStatus.VERIFIED, quote_id))
+    await _notifier(bot).notify_voided_links([quote_id])
     assert bot.sent == []
 
 
@@ -238,7 +246,7 @@ async def test_failures_are_logged_and_never_raised() -> None:
     assert logs[0]["event"] == "payment_notice_failed"
 
 
-async def test_it_takes_the_conversation_lock_and_still_sends_if_busy() -> None:
+async def test_it_takes_the_conversation_lock_and_still_acts_if_busy() -> None:
     bot = BotHarness(payments=True)
     quote_id = await _menu_quote(bot)
     lock = FakeLock()
@@ -246,6 +254,9 @@ async def test_it_takes_the_conversation_lock_and_still_sends_if_busy() -> None:
     assert lock.events == ["acquire", "release"]
 
     busy = FakeLock(available=False)
+    session = await _menu_session(bot)
+    session.step = BotStep.AWAITING_PAYMENT
+    await bot.sessions.save(CONVERSATION_ID, session.to_dict())
     with capture_logs() as logs:
         await _notifier(bot, lock=busy).notify_voided_links([quote_id])
     assert busy.events == ["denied"]

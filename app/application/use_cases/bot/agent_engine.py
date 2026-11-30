@@ -32,11 +32,12 @@ from app.application.dtos.language_model_dto import (
     LlmRole,
     LlmToolCall,
 )
-from app.application.dtos.payment_link_dto import PaymentCheckStatus
+from app.application.dtos.payment_attention_dto import PaymentAttention, PaymentAttentionReason
 from app.application.dtos.quote_dto import ClientInput, CreateQuoteInput, QuoteExtraInput
 from app.application.ports.output.bot_unit_of_work_port import BotTransaction, BotUnitOfWork
 from app.application.ports.output.clock_port import IClockPort
 from app.application.ports.output.language_model_port import ILanguageModelPort, LanguageModelError
+from app.application.ports.output.payment_attention_port import IPaymentAttentionPort
 from app.application.use_cases.bot import agent_prompt as prompts
 from app.application.use_cases.bot import bot_messages as texts
 from app.application.use_cases.bot import bot_payments as payments
@@ -104,11 +105,14 @@ class ConversationAgent:
         model: ILanguageModelPort,
         clock: IClockPort,
         turn_budget_seconds: float = TURN_BUDGET_SECONDS,
+        attention: IPaymentAttentionPort | None = None,
     ) -> None:
         self._unit_of_work = unit_of_work
         self._model = model
         self._clock = clock
         self._turn_budget_seconds = turn_budget_seconds
+        # Avisos al encargado (spec 10, 4.5): el bot sigue en la conversación.
+        self._attention = attention
 
     async def run_turn(
         self, session: AgentSession, message: IncomingClientMessage
@@ -318,6 +322,7 @@ class ConversationAgent:
         session.payment_started = link.created or link.needs_manager
         session.manual_instructions_sent = link.needs_manager
         session.payment_checks = 0
+        session.payment_state = None
         result: dict[str, Any] = {
             "ok": True,
             "quote_id": str(quote.quote_id),
@@ -332,14 +337,10 @@ class ConversationAgent:
         if link.link is not None:
             result["payment_link_expires_at"] = texts.format_moment(link.link.expires_at)
         if link.needs_manager:
-            return _ToolOutcome(
-                result,
-                changed_state=True,
-                handoff=AgentHandoff(
-                    "payment_link_failed",
-                    texts.PAYMENT_LINK_HANDOFF,
-                    note=payments.link_note(link.reason),
-                ),
+            # Sin link: ya se enviaron los datos de Yape o transferencia y el encargado lo sabe.
+            result["manual_instructions_sent_to_client"] = True
+            await self._notify_manager(
+                payments.link_attention(link.reason), quote.quote_id, message
             )
         return _ToolOutcome(result, changed_state=True)
 
@@ -423,47 +424,37 @@ class ConversationAgent:
     async def _check_payment(
         self, session: AgentSession, message: IncomingClientMessage
     ) -> _ToolOutcome:
-        """ "Ya pagué" (4.2): busca el pago en Mercado Pago y envía la respuesta determinista."""
+        """ "Ya pagué" (4.2): busca el pago en Mercado Pago y envía la respuesta determinista.
+
+        Un pago registrado en esta comprobación ya dejó su aviso en el outbox; el bot no lo
+        repite. Un pago en revisión o duplicado no deriva: el encargado recibe el aviso.
+        """
 
         if session.quote_id is None:
             return _ToolOutcome({"ok": False, "error": "no_quote"})
         # La comprobación abre sus propias transacciones; el turno solo aporta el puerto.
         async with self._unit_of_work() as tx:
             result = await payments.check(tx, UUID(session.quote_id))
-        if result.status in (PaymentCheckStatus.APPROVED, PaymentCheckStatus.ALREADY_APPROVED):
+        state = payments.state_for(result.status)
+        if state is not None:
             session.payment_checks = 0
-            already = result.status is PaymentCheckStatus.ALREADY_APPROVED
-            # Si ya estaba aprobado, el aviso salió por el webhook o el cron: no se repite.
-            await self._reply(
-                message, texts.PAYMENT_APPROVED_FOLLOW_UP if already else texts.PAYMENT_APPROVED
-            )
+            session.payment_state = state.value
+            reply = payments.check_reply(result)
+            if reply:
+                await self._reply(message, reply)
             return _ToolOutcome(
                 {"ok": True, "status": result.status.value, "message_sent_to_client": True},
                 changed_state=True,
-            )
-        if result.status is PaymentCheckStatus.CONFIRMING:
-            return _ToolOutcome(
-                {"ok": True, "status": "CONFIRMING"},
-                changed_state=True,
-                handoff=AgentHandoff(
-                    "payment_review", texts.PAYMENT_CONFIRMING, note=payments.PAYMENT_REVIEW_NOTE
-                ),
-            )
-        if result.status is PaymentCheckStatus.DUPLICATE:
-            return _ToolOutcome(
-                {"ok": True, "status": "DUPLICATE"},
-                changed_state=True,
-                handoff=AgentHandoff(
-                    "payment_duplicate",
-                    texts.PAYMENT_DUPLICATE_HANDOFF,
-                    note=payments.PAYMENT_DUPLICATE_NOTE,
-                ),
             )
         if result.quote_expired:
             # 4.7: el modelo prepara una cotización nueva; la vencida no se reabre.
             return _ToolOutcome({"ok": False, "error": "quote_expired"})
         session.payment_checks += 1
+        await self._notify_manager(
+            PaymentAttentionReason.PAYMENT_NOT_FOUND, UUID(session.quote_id), message
+        )
         if session.payment_checks >= payments.MAX_PAYMENT_CHECKS:
+            # El cliente insiste (US-27): ahora sí se deriva a un encargado.
             return _ToolOutcome(
                 {"ok": False, "error": "payment_not_found"},
                 handoff=AgentHandoff(
@@ -476,6 +467,16 @@ class ConversationAgent:
         return _ToolOutcome(
             {"ok": False, "error": "payment_not_found", "message_sent_to_client": True}
         )
+
+    async def _notify_manager(
+        self, reason: PaymentAttentionReason, quote_id: UUID, message: IncomingClientMessage
+    ) -> None:
+        if self._attention is not None:
+            await self._attention.notify(
+                PaymentAttention(
+                    reason=reason, quote_id=quote_id, conversation_id=message.conversation_id
+                )
+            )
 
     # --- Envío ------------------------------------------------------------------------------
 

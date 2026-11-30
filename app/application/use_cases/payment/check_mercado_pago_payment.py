@@ -5,6 +5,10 @@ aprobado con ``ProcessMercadoPagoPayment``, el mismo caso de uso del webhook: es
 así que una notificación simultánea no duplica nada. Un pago aprobado dentro de la vigencia del
 link se acepta aunque la cotización ya haya vencido (4.8); solo si no hay pago se informa que la
 cotización venció, para preparar una nueva (4.7).
+
+El procesamiento encola la respuesta al cliente en la transacción del pago; el resultado dice si
+ya se encoló (``client_notified``) o si el pago ya estaba registrado (``repeated``), para que el
+bot no repita el aviso.
 """
 
 from uuid import UUID
@@ -49,8 +53,7 @@ class CheckMercadoPagoPayment:
         self._process = process
         self._unit_of_work = unit_of_work
         self._clock = clock
-        # El pagador recibe la respuesta del bot en su turno; los links anulados por este pago
-        # avisan a sus clientes por aquí.
+        # Los links anulados por este pago avisan a sus clientes por aquí.
         self._notifier = notifier
 
     async def execute(self, quote_id: UUID) -> PaymentCheckResult:
@@ -80,7 +83,12 @@ class CheckMercadoPagoPayment:
                 best = (status, outcome)
         log.info("mercado_pago_payment_checked", found=best is not None)
         if best is not None:
-            return PaymentCheckResult(best[0])
+            status, outcome = best
+            return PaymentCheckResult(
+                status,
+                client_notified=outcome.client_notified,
+                repeated=outcome.status is ProcessStatus.ALREADY_PROCESSED,
+            )
         return await self._not_found(
             quote_id,
             PaymentCheckStatus.UNAVAILABLE if unavailable else PaymentCheckStatus.NOT_FOUND,

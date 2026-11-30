@@ -57,6 +57,12 @@ class PaymentCheckResult:
     status: PaymentCheckStatus
     # La cotización venció o se cerró sin pago: hay que preparar una nueva (4.7).
     quote_expired: bool = False
+    # El procesamiento ya encoló la respuesta al cliente en la transacción del pago: el bot no
+    # la repite en su turno.
+    client_notified: bool = False
+    # El pago ya estaba registrado antes de esta comprobación (``ALREADY_PROCESSED``): el
+    # cliente ya recibió el aviso, así que solo corresponde un recordatorio.
+    repeated: bool = False
 
     @property
     def found(self) -> bool:

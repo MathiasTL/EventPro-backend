@@ -32,6 +32,8 @@ class BotStep(StrEnum):
     AWAITING_PAYMENT = "AWAITING_PAYMENT"
     # Pago aprobado: el contrato está en camino.
     PAYMENT_APPROVED = "PAYMENT_APPROVED"
+    # Pago o comprobante en revisión: un encargado lo valida y el bot sigue atendiendo.
+    PAYMENT_IN_REVIEW = "PAYMENT_IN_REVIEW"
 
 
 @dataclass

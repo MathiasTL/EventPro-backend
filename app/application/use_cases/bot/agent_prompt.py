@@ -88,6 +88,8 @@ la validará. No des datos de pago por tu cuenta.
 - Cuando el cliente diga que ya pagó ("ya pagué", "ya transferí", "listo, pagué"), llama a \
 check_payment. La herramienta busca el pago y envía por sí misma la respuesta al cliente: \
 después escribe solo una frase corta, sin repetirla. Nunca confirmes un pago por tu cuenta.
+- Si check_payment devuelve CONFIRMING o DUPLICATE, un encargado ya está revisando ese pago: \
+sigue atendiendo al cliente, no le pidas pagar de nuevo ni le prometas un resultado.
 - Si pay_advance o check_payment devuelven quote_expired, la cotización venció: dile al \
 cliente que su cotización venció y que le preparas una nueva con la disponibilidad y los \
 precios actualizados, y llama a create_quote con los mismos datos que ya confirmó. Nunca \
@@ -193,8 +195,8 @@ TOOLS: tuple[LlmToolSpec, ...] = (
         description=(
             "Check whether the client already paid the advance with the Mercado Pago link. "
             "Searches the payment and sends the answer to the client automatically. Returns "
-            "status APPROVED or ALREADY_APPROVED, or an error (payment_not_found, "
-            "quote_expired, no_quote)."
+            "status APPROVED, ALREADY_APPROVED, CONFIRMING (a manager is reviewing it) or "
+            "DUPLICATE, or an error (payment_not_found, quote_expired, no_quote)."
         ),
         parameters=_object({}, []),
     ),

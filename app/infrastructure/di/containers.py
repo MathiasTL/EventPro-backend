@@ -84,6 +84,7 @@ from app.application.ports.output.repository_health_port import IRepositoryHealt
 from app.application.ports.output.route_estimator_port import IRouteEstimatorPort
 from app.application.ports.output.user_repository_port import IUserRepositoryPort
 from app.application.services.audit_service import AuditService
+from app.application.services.payment_attention_notifier import PaymentAttentionNotifier
 from app.application.use_cases.audit.list_audit_logs import ListAuditLogsUseCase
 from app.application.use_cases.auth.login import LoginUseCase
 from app.application.use_cases.auth.logout import LogoutUseCase
@@ -154,6 +155,7 @@ from app.application.use_cases.payment.poll_mercado_pago_payments import (
 from app.application.use_cases.payment.process_mercado_pago_payment import (
     ProcessMercadoPagoPayment,
 )
+from app.application.use_cases.payment.quote_client_messages import QuoteClientMessages
 from app.application.use_cases.payment.receive_mercado_pago_notification import (
     ReceiveMercadoPagoNotification,
 )
@@ -197,6 +199,7 @@ from app.infrastructure.adapters.secondary.cache.redis_conversation_session_adap
 )
 from app.infrastructure.adapters.secondary.cache.redis_event_dedup_adapter import (
     MERCADO_PAGO_KEY_PREFIX,
+    PAYMENT_ATTENTION_PREFIX,
     RedisEventDedupAdapter,
 )
 from app.infrastructure.adapters.secondary.cache.redis_lock_adapter import RedisLockAdapter
@@ -578,6 +581,16 @@ def build_mercado_pago_transaction(session: AsyncSession) -> MercadoPagoTransact
         audit=AuditService(SQLAlchemyAuditLogAdapter(get_sessionmaker(), session=session)),
         availability=availability,
         catalog=catalog,
+        # La respuesta al cliente se encola con el pago, en la misma transacción (4.9).
+        client_messages=QuoteClientMessages(
+            sqlalchemy_conversation_link_repository.SqlAlchemyConversationLinkRepository(session),
+            sqlalchemy_client_repository.SqlAlchemyClientRepository(session),
+            EnqueueMessage(
+                sqlalchemy_outbox_repository.SqlAlchemyOutboxRepository(session),
+                get_clock_port(),
+                max_attempts=get_settings().outbox_max_attempts,
+            ),
+        ),
     )
 
 
@@ -610,6 +623,18 @@ def get_process_mercado_pago_payment_use_case() -> ProcessMercadoPagoPayment:
         get_mercado_pago_unit_of_work(),
         get_clock_port(),
         get_void_conflicting_payment_links_use_case(),
+        attention=get_payment_attention_notifier(),
+    )
+
+
+@lru_cache
+def get_payment_attention_notifier() -> PaymentAttentionNotifier:
+    """Aviso ``payment.attention_required`` al panel por el canal SSE de la bandeja (4.5)."""
+
+    return PaymentAttentionNotifier(
+        get_conversation_event_publisher(),
+        links=SqlAlchemyConversationLinkUnitOfWork(get_sessionmaker()),
+        dedup=RedisEventDedupAdapter(get_redis_client(), key_prefix=PAYMENT_ATTENTION_PREFIX),
     )
 
 
@@ -626,13 +651,11 @@ def get_check_mercado_pago_payment_use_case() -> CheckMercadoPagoPayment:
 
 @lru_cache
 def get_payment_notifier() -> IPaymentNotifierPort:
-    """Respuesta al cliente cuando su pago llega por el webhook o la consulta periódica."""
+    """Sesión del bot y links anulados cuando un pago llega por el webhook o el cron."""
 
     return BotPaymentNotifier(
         unit_of_work=get_bot_unit_of_work(),
         sessions=get_conversation_session_port(),
-        messaging=get_messaging_port(),
-        handoffs=get_bot_handoff_recorder(),
         lock=get_bot_lock(),
     )
 
@@ -1180,6 +1203,7 @@ def clear_application_caches() -> None:
     get_process_mercado_pago_payment_use_case.cache_clear()
     get_check_mercado_pago_payment_use_case.cache_clear()
     get_payment_notifier.cache_clear()
+    get_payment_attention_notifier.cache_clear()
     get_poll_lock.cache_clear()
     get_poll_mercado_pago_payments_use_case.cache_clear()
     get_bot_handoff_recorder.cache_clear()
@@ -1515,6 +1539,9 @@ def build_bot_transaction(session: AsyncSession) -> BotTransaction:
         create_payment_link=build_bot_payment_link(session),
         check_payment=get_check_mercado_pago_payment_use_case(),
         clients=sqlalchemy_client_repository.SqlAlchemyClientRepository(session),
+        payments=sqlalchemy_payment_repository.SqlAlchemyPaymentRepository(
+            session, commit_on_save=False
+        ),
     )
 
 
@@ -1547,6 +1574,7 @@ def get_conversation_agent() -> ConversationAgent | None:
         unit_of_work=get_bot_unit_of_work(),
         model=get_language_model_port(),
         clock=get_clock_port(),
+        attention=get_payment_attention_notifier(),
     )
 
 
@@ -1565,6 +1593,7 @@ def get_handle_incoming_message_use_case() -> HandleIncomingMessage:
             storage=get_evidence_storage(),
         ),
         handoffs=get_bot_handoff_recorder(),
+        attention=get_payment_attention_notifier(),
     )
 
 

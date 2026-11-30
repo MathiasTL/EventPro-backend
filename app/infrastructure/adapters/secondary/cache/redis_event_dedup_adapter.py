@@ -4,6 +4,8 @@ from redis.asyncio import Redis
 
 KEY_PREFIX = "eventpro:chatwoot:webhook:"
 MERCADO_PAGO_KEY_PREFIX = "eventpro:mercadopago:webhook:"
+# Avisos al encargado que podrían repetirse (spec 10, 4.5).
+PAYMENT_ATTENTION_PREFIX = "eventpro:payments:attention:"
 
 
 class RedisEventDedupAdapter:

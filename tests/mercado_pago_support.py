@@ -86,7 +86,24 @@ class InMemoryState:
     events: dict[UUID, UUID] = field(default_factory=dict)  # quote_id -> event_id
     audit: list[Any] = field(default_factory=list)
     availability: dict[UUID, AvailabilityStatus] = field(default_factory=dict)
+    # Conversación de cada cotización y mensajes encolados (cotización, texto) por transacción.
+    conversations: dict[UUID, int] = field(default_factory=dict)
+    outbox: list[tuple[UUID, str]] = field(default_factory=list)
     commits: int = 0
+
+
+class _ClientMessages:
+    """Outbox de la transacción: solo queda si el bloque termina sin error."""
+
+    def __init__(self, state: InMemoryState) -> None:
+        self._state = state
+
+    async def send(self, quote_id: UUID, text: str) -> int | None:
+        conversation_id = self._state.conversations.get(quote_id)
+        if conversation_id is None:
+            return None
+        self._state.outbox.append((quote_id, text))
+        return conversation_id
 
 
 class _Payments:
@@ -251,6 +268,7 @@ class InMemoryMercadoPagoUnitOfWork:
             audit=AuditService(self.audit_port),
             availability=SimpleNamespace(check_availability=AsyncMock(side_effect=check)),  # type: ignore[arg-type]
             catalog=self.catalog,  # type: ignore[arg-type]
+            client_messages=_ClientMessages(working),
         )
         yield tx
         working.commits = self.state.commits + 1

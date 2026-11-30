@@ -4,8 +4,9 @@ from collections.abc import AsyncIterator, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from copy import deepcopy
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any, cast
-from uuid import NAMESPACE_URL, UUID, uuid5
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from app.application.dtos.catalog_dto import (
     ExtraDTO,
@@ -24,6 +25,7 @@ from app.application.dtos.messaging_dto import (
     ConversationSummary,
     MessageAttachment,
 )
+from app.application.dtos.payment_attention_dto import PaymentAttention
 from app.application.dtos.payment_link_dto import (
     NoLinkReason,
     PaymentCheckResult,
@@ -43,6 +45,7 @@ from app.application.use_cases.bot.handle_incoming_message import HandleIncoming
 from app.application.use_cases.bot.payment_receipt import PaymentReceiptHandler
 from app.application.use_cases.messaging.enqueue_message import EnqueueMessage
 from app.domain.entities.client import Client
+from app.domain.entities.payment import PaymentValidationStatus
 from app.domain.entities.payment_link import PaymentLink
 from app.domain.entities.quote import QuoteStatus
 from app.domain.exceptions.quote_exceptions import ClientNotFoundError
@@ -270,12 +273,44 @@ class FakeRegisterReceipt:
 
     def __init__(self) -> None:
         self.registered: list[tuple[UUID, str]] = []
+        self.payment_ids: list[UUID] = []
         self.error: Exception | None = None
 
-    async def execute(self, quote_id: UUID, evidence_path: str) -> None:
+    async def execute(self, quote_id: UUID, evidence_path: str) -> UUID:
         if self.error is not None:
             raise self.error
         self.registered.append((quote_id, evidence_path))
+        self.payment_ids.append(uuid4())
+        return self.payment_ids[-1]
+
+
+class RecordingAttention:
+    """Doble de ``IPaymentAttentionPort``: guarda los avisos al encargado."""
+
+    def __init__(self) -> None:
+        self.notices: list[PaymentAttention] = []
+
+    async def notify(self, attention: PaymentAttention) -> None:
+        self.notices.append(attention)
+
+    @property
+    def reasons(self) -> list[str]:
+        return [notice.reason.value for notice in self.notices]
+
+
+class FakeAdvanceReader:
+    """Lectura del adelanto para corregir la sesión: verificado o activo por cotización."""
+
+    def __init__(self) -> None:
+        self.verified: set[UUID] = set()
+        self.active: dict[UUID, PaymentValidationStatus] = {}
+
+    async def find_verified_advance(self, quote_id: UUID) -> object | None:
+        return SimpleNamespace(id=quote_id) if quote_id in self.verified else None
+
+    async def find_active_advance(self, quote_id: UUID) -> object | None:
+        status = self.active.get(quote_id)
+        return SimpleNamespace(validation_status=status) if status is not None else None
 
 
 class _LinkUnitOfWork:
@@ -357,6 +392,8 @@ class BotHarness:
         # Transacciones propias de la derivación: se pueden romper sin afectar el turno.
         self.handoff_link_uow = _LinkUnitOfWork(self.links)
         self.publisher = InMemoryConversationEventPublisher()
+        self.attention = RecordingAttention()
+        self.advances = FakeAdvanceReader()
         self._counter = 0
         self.use_case = HandleIncomingMessage(
             unit_of_work=self._unit_of_work,
@@ -376,11 +413,13 @@ class BotHarness:
                 messaging=cast("IMessagingPort", self.messaging),
                 storage=self.storage,
             ),
+            attention=self.attention,
             agent=ConversationAgent(
                 unit_of_work=self._unit_of_work,
                 model=model,
                 clock=self.clock,
                 turn_budget_seconds=turn_budget_seconds,
+                attention=self.attention,
             )
             if model is not None
             else None,
@@ -402,6 +441,7 @@ class BotHarness:
                 create_payment_link=self.payment_link,
                 check_payment=self.payment_check,
                 clients=self.clients,  # type: ignore[arg-type]
+                payments=self.advances,  # type: ignore[arg-type]
             )
 
     @property

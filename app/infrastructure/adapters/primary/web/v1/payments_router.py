@@ -111,6 +111,15 @@ async def list_payments(
     event_id: Annotated[UUID | None, Query()] = None,
     from_date: Annotated[datetime | None, Query()] = None,
     to_date: Annotated[datetime | None, Query()] = None,
+    attention: Annotated[
+        bool,
+        Query(
+            description=(
+                "Solo pagos pendientes de validar por un encargado: PENDING_VERIFICATION, "
+                "REQUIRES_MANUAL_APPROVAL y REFUND_PENDING (spec 10, 4.5)."
+            )
+        ),
+    ] = False,
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> PaymentPageResponse:
@@ -123,6 +132,7 @@ async def list_payments(
             event_id=event_id,
             from_date=from_date,
             to_date=to_date,
+            attention=attention,
             page=page,
             page_size=page_size,
         )

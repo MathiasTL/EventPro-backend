@@ -16,14 +16,24 @@ f. Una cotización ``EXPIRED`` no se reabre (D4): el pago va a revisión manual.
 g. Con cupo ``AVAILABLE`` el sistema verifica el pago y crea el evento; con sobrecupo o
    ``CONFLICT`` el pago queda en revisión manual con su motivo.
 
-Después de confirmar, se emite el contrato (``issue_for_event`` sin usuario) y se anulan los links
-que el evento nuevo deja sin cupo. Si el contrato falla, el pago sigue verificado y se registra el
-error para que el encargado lo reintente. El aviso al cliente y al encargado se encolan en las
-fases 5 y 7 a partir del ``ProcessOutcome``.
+En esa misma transacción se encola en el outbox la respuesta al cliente ("Pago aprobado",
+"estamos confirmando tu fecha" o el aviso de duplicado): si el trabajo se corta después del
+commit, el mensaje ya está guardado. Solo la llamada que registra el pago lo encola; un
+``ALREADY_PROCESSED`` no envía nada, así que el webhook, el cron y "ya pagué" no lo duplican.
+
+Después de confirmar, se emite el contrato (``issue_for_event`` sin usuario), se anulan los links
+que el evento nuevo deja sin cupo y se avisa al encargado (4.5) si el pago quedó en revisión,
+es un duplicado o el contrato falló. Si el contrato falla, el pago sigue verificado.
 """
 
+from dataclasses import replace
 from uuid import UUID
 
+from app.application.dtos.payment_attention_dto import (
+    PaymentAttention,
+    PaymentAttentionReason,
+    attention_for_review,
+)
 from app.application.dtos.payment_gateway_dto import GatewayPayment
 from app.application.dtos.payment_process_dto import ProcessOutcome, ProcessStatus
 from app.application.ports.output.clock_port import IClockPort
@@ -31,7 +41,9 @@ from app.application.ports.output.mercado_pago_unit_of_work_port import (
     MercadoPagoTransaction,
     MercadoPagoUnitOfWork,
 )
+from app.application.ports.output.payment_attention_port import IPaymentAttentionPort
 from app.application.ports.output.payment_gateway_port import IPaymentGatewayPort
+from app.application.use_cases.bot import bot_messages as texts
 from app.application.use_cases.payment.review_reasons import review_reason_for
 from app.application.use_cases.payment.void_conflicting_payment_links import (
     VoidConflictingPaymentLinks,
@@ -47,6 +59,13 @@ from app.domain.value_objects.money import Money
 
 AUDIT_ACTION = "MP_PAYMENT_VERIFIED"
 
+# Lo que el cliente recibe en la transacción que registra el pago (spec 10, sección 5).
+_CLIENT_TEXTS = {
+    ProcessStatus.VERIFIED: texts.PAYMENT_APPROVED,
+    ProcessStatus.MANUAL_REVIEW: texts.PAYMENT_CONFIRMING,
+    ProcessStatus.DUPLICATE: texts.PAYMENT_DUPLICATE,
+}
+
 
 class ProcessMercadoPagoPayment:
     def __init__(
@@ -55,11 +74,13 @@ class ProcessMercadoPagoPayment:
         unit_of_work: MercadoPagoUnitOfWork,
         clock: IClockPort,
         void_links: VoidConflictingPaymentLinks | None = None,
+        attention: IPaymentAttentionPort | None = None,
     ) -> None:
         self._gateway = gateway
         self._unit_of_work = unit_of_work
         self._clock = clock
         self._void_links = void_links
+        self._attention = attention
 
     async def execute(self, mp_payment_id: str) -> ProcessOutcome:
         log = get_logger("mercado_pago").bind(mp_payment_id=mp_payment_id)
@@ -92,12 +113,15 @@ class ProcessMercadoPagoPayment:
                 quote_id=str(quote_id),
                 currency=remote.currency,
             )
-            return ProcessOutcome(
+            outcome = ProcessOutcome(
                 ProcessStatus.MANUAL_REVIEW,
                 mp_payment_id,
                 quote_id=quote_id,
                 review_reason=ManualReviewReason.MISMATCH,
             )
+            # Nada quedó registrado y la consulta periódica lo verá de nuevo: un solo aviso.
+            await self._notify_manager(outcome, dedup_key=f"mp:{mp_payment_id}")
+            return outcome
 
         outcome = await self._record(remote, quote_id)
         log.info(
@@ -107,71 +131,69 @@ class ProcessMercadoPagoPayment:
             review_reason=outcome.review_reason,
         )
         if outcome.status is not ProcessStatus.VERIFIED or outcome.event_id is None:
+            await self._notify_manager(outcome)
             return outcome
         contract_issued = await self._issue_contract(outcome.event_id, quote_id)
         voided = await self._void_links.execute(quote_id) if self._void_links else ()
-        return ProcessOutcome(
-            status=outcome.status,
-            mp_payment_id=outcome.mp_payment_id,
-            quote_id=quote_id,
-            payment_id=outcome.payment_id,
-            payment_status=outcome.payment_status,
-            event_id=outcome.event_id,
-            contract_issued=contract_issued,
-            voided_quote_ids=voided,
-        )
+        outcome = replace(outcome, contract_issued=contract_issued, voided_quote_ids=voided)
+        await self._notify_manager(outcome)
+        return outcome
 
     async def _record(self, remote: GatewayPayment, quote_id: UUID) -> ProcessOutcome:
-        now = self._clock.utcnow()
         async with self._unit_of_work() as tx:
-            quote = await tx.quote_store.lock_quote(quote_id)
-            if quote is None:
-                return ProcessOutcome(ProcessStatus.UNKNOWN_REFERENCE, remote.mp_payment_id)
-            payment = Payment.from_mercado_pago(
-                quote_id=quote_id,
-                amount=Money(remote.amount),
-                mp_payment_id=remote.mp_payment_id,
-                # Un pago aprobado siempre trae la fecha; si faltara, se revisa a mano.
-                mp_date_approved=remote.date_approved or now,
-            )
-            if not await tx.payments.insert_if_absent(payment):
-                return await self._already_processed(tx, remote.mp_payment_id, quote_id)
+            outcome = await self._register(tx, remote, quote_id)
+            return await _tell_client(tx, outcome)
 
-            reason = await self._mismatch(tx, remote, quote)
-            if reason is not None:
-                return await self._review(tx, payment, reason)
-            if quote.status is QuoteStatus.CONVERTED or (
-                await tx.payments.find_verified_advance(quote_id) is not None
-            ):
-                payment.mark_duplicate()
-                await tx.payments.save(payment)
-                return _outcome(ProcessStatus.DUPLICATE, payment)
-            if quote.status is QuoteStatus.EXPIRED:
-                return await self._review(tx, payment, ManualReviewReason.LATE_APPROVAL)
-            if quote.status is not QuoteStatus.PAYMENT_STARTED:
-                return await self._review(tx, payment, ManualReviewReason.MISMATCH)
+    async def _register(
+        self, tx: MercadoPagoTransaction, remote: GatewayPayment, quote_id: UUID
+    ) -> ProcessOutcome:
+        now = self._clock.utcnow()
+        quote = await tx.quote_store.lock_quote(quote_id)
+        if quote is None:
+            return ProcessOutcome(ProcessStatus.UNKNOWN_REFERENCE, remote.mp_payment_id)
+        payment = Payment.from_mercado_pago(
+            quote_id=quote_id,
+            amount=Money(remote.amount),
+            mp_payment_id=remote.mp_payment_id,
+            # Un pago aprobado siempre trae la fecha; si faltara, se revisa a mano.
+            mp_date_approved=remote.date_approved or now,
+        )
+        if not await tx.payments.insert_if_absent(payment):
+            return await self._already_processed(tx, remote.mp_payment_id, quote_id)
 
-            created = await tx.quote_events.ensure_event(quote_id)
-            if created.event_id is None:
-                return await self._review(tx, payment, review_reason_for(created.availability))
-            payment.verify_by_system(event_id=created.event_id, verified_at=now)
-            await tx.contracts.prepare_payment_event(created.event_id, quote_id)
+        reason = await self._mismatch(tx, remote, quote)
+        if reason is not None:
+            return await self._review(tx, payment, reason)
+        if quote.status is QuoteStatus.CONVERTED or (
+            await tx.payments.find_verified_advance(quote_id) is not None
+        ):
+            payment.mark_duplicate()
             await tx.payments.save(payment)
-            await tx.audit.record(
-                action=AUDIT_ACTION,
-                entity_name="payments",
-                entity_id=payment.id,
-                user_id=None,
-                old_values={
-                    "validation_status": PaymentValidationStatus.PENDING_VERIFICATION.value
-                },
-                new_values={
-                    "validation_status": payment.validation_status.value,
-                    "event_id": str(created.event_id),
-                    "mp_payment_id": remote.mp_payment_id,
-                },
-            )
-            return _outcome(ProcessStatus.VERIFIED, payment)
+            return _outcome(ProcessStatus.DUPLICATE, payment)
+        if quote.status is QuoteStatus.EXPIRED:
+            return await self._review(tx, payment, ManualReviewReason.LATE_APPROVAL)
+        if quote.status is not QuoteStatus.PAYMENT_STARTED:
+            return await self._review(tx, payment, ManualReviewReason.MISMATCH)
+
+        created = await tx.quote_events.ensure_event(quote_id)
+        if created.event_id is None:
+            return await self._review(tx, payment, review_reason_for(created.availability))
+        payment.verify_by_system(event_id=created.event_id, verified_at=now)
+        await tx.contracts.prepare_payment_event(created.event_id, quote_id)
+        await tx.payments.save(payment)
+        await tx.audit.record(
+            action=AUDIT_ACTION,
+            entity_name="payments",
+            entity_id=payment.id,
+            user_id=None,
+            old_values={"validation_status": PaymentValidationStatus.PENDING_VERIFICATION.value},
+            new_values={
+                "validation_status": payment.validation_status.value,
+                "event_id": str(created.event_id),
+                "mp_payment_id": remote.mp_payment_id,
+            },
+        )
+        return _outcome(ProcessStatus.VERIFIED, payment)
 
     @staticmethod
     async def _mismatch(
@@ -217,6 +239,43 @@ class ProcessMercadoPagoPayment:
             )
             return False
         return True
+
+    async def _notify_manager(
+        self, outcome: ProcessOutcome, *, dedup_key: str | None = None
+    ) -> None:
+        """Aviso al encargado (4.5) por lo que este procesamiento registró; nunca lanza."""
+
+        if self._attention is None:
+            return
+        if outcome.status is ProcessStatus.MANUAL_REVIEW:
+            reason = attention_for_review(outcome.review_reason)
+        elif outcome.status is ProcessStatus.DUPLICATE:
+            reason = PaymentAttentionReason.DUPLICATE
+        elif outcome.status is ProcessStatus.VERIFIED and not outcome.contract_issued:
+            reason = PaymentAttentionReason.CONTRACT_FAILED
+        else:
+            return
+        await self._attention.notify(
+            PaymentAttention(
+                reason=reason,
+                quote_id=outcome.quote_id,
+                payment_id=outcome.payment_id,
+                conversation_id=outcome.conversation_id,
+                dedup_key=dedup_key,
+            )
+        )
+
+
+async def _tell_client(tx: MercadoPagoTransaction, outcome: ProcessOutcome) -> ProcessOutcome:
+    """Encola la respuesta al cliente con el pago recién registrado (misma transacción)."""
+
+    text = _CLIENT_TEXTS.get(outcome.status)
+    if text is None or tx.client_messages is None or outcome.quote_id is None:
+        return outcome
+    conversation_id = await tx.client_messages.send(outcome.quote_id, text)
+    if conversation_id is None:
+        return outcome
+    return replace(outcome, client_notified=True, conversation_id=conversation_id)
 
 
 def _outcome(status: ProcessStatus, payment: Payment) -> ProcessOutcome:

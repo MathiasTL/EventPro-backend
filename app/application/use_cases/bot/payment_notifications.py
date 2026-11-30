@@ -1,17 +1,20 @@
-"""Respuesta al cliente cuando su pago llega por el webhook o la consulta periódica (spec 10).
+"""Sesión del bot y avisos de links anulados cuando un pago llega por el webhook o el cron.
 
-Envía por el outbox el mismo mensaje que el bot da con "ya pagué" y deja la sesión en el paso
-correcto, para que el siguiente mensaje del cliente siga desde ahí:
+El mensaje al pagador ("Pago aprobado", "estamos confirmando tu fecha" o el duplicado) ya quedó
+en el outbox en la misma transacción que registró el pago (``ProcessMercadoPagoPayment``). Aquí,
+después del commit, solo se deja la sesión en el paso correcto para que el siguiente mensaje del
+cliente siga desde ahí:
 
-- ``VERIFIED``: "Pago aprobado"; el motor de menús pasa a ``PAYMENT_APPROVED`` y el agente lo
+- ``VERIFIED`` y ``DUPLICATE``: el motor de menús pasa a ``PAYMENT_APPROVED`` y el agente lo
   anota en su historial.
-- ``MANUAL_REVIEW`` y ``DUPLICATE``: el mensaje y la derivación a un encargado.
+- ``MANUAL_REVIEW``: el motor de menús pasa a ``PAYMENT_IN_REVIEW``; el bot no deriva (4.5).
 - Links anulados por conflicto (4.4): el aviso de que el horario ya no está, con opciones.
 
-Solo se avisa cuando el procesamiento registró el pago en esa llamada: un ``ALREADY_PROCESSED``
-no envía nada, así que el mismo pago que entra por "ya pagué" y por el cron no se anuncia dos
-veces. La conversación sale de ``conversation_links.quote_id`` (C10) y el teléfono, del cliente.
-Toma el cerrojo del turno del bot para no pisar una sesión que se está guardando. Nunca lanza.
+Si este paso se pierde (el trabajo se corta después del commit), el siguiente mensaje del
+cliente corrige la sesión con el estado guardado del adelanto (``HandleIncomingMessage``). Un
+``ALREADY_PROCESSED`` no hace nada. La conversación sale de ``conversation_links.quote_id``
+(C10). Toma el cerrojo del turno del bot para no pisar una sesión que se está guardando. Nunca
+lanza.
 """
 
 from collections.abc import Awaitable, Callable, Sequence
@@ -19,24 +22,24 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from app.application.dtos.language_model_dto import LlmMessage, LlmRole
-from app.application.dtos.messaging_dto import ConversationStatus
 from app.application.dtos.payment_process_dto import ProcessOutcome, ProcessStatus
 from app.application.ports.output.bot_unit_of_work_port import BotUnitOfWork
 from app.application.ports.output.cache_lock_port import ICacheLockPort
 from app.application.ports.output.conversation_session_port import IConversationSessionPort
-from app.application.ports.output.messaging_port import IMessagingPort
 from app.application.use_cases.bot import bot_messages as texts
 from app.application.use_cases.bot import bot_payments as payments
 from app.application.use_cases.bot.agent_session import AgentSession, trim_history
-from app.application.use_cases.bot.bot_handoff import (
-    BotHandoffRecorder,
-    receipt_summary,
-    stored_session_summary,
-)
 from app.application.use_cases.bot.bot_session import BotSession, BotStep, MenuOption
 from app.core.logging import get_logger
 from app.domain.value_objects.outbox import MessageType
 from app.domain.value_objects.phone_number import PhoneNumber
+
+# Estado del pago y nota del historial del agente según el resultado del procesamiento.
+_SESSION_CHANGES = {
+    ProcessStatus.VERIFIED: (payments.PaymentState.APPROVED, texts.PAYMENT_APPROVED),
+    ProcessStatus.DUPLICATE: (payments.PaymentState.APPROVED, texts.PAYMENT_DUPLICATE),
+    ProcessStatus.MANUAL_REVIEW: (payments.PaymentState.IN_REVIEW, texts.PAYMENT_CONFIRMING),
+}
 
 # Mismo cerrojo y duración que el turno del bot (``HandleIncomingMessage``).
 LOCK_TTL_SECONDS = 60
@@ -58,18 +61,15 @@ class BotPaymentNotifier:
         *,
         unit_of_work: BotUnitOfWork,
         sessions: IConversationSessionPort,
-        messaging: IMessagingPort,
-        handoffs: BotHandoffRecorder | None = None,
         lock: ICacheLockPort | None = None,
     ) -> None:
         self._unit_of_work = unit_of_work
         self._sessions = sessions
-        self._messaging = messaging
-        self._handoffs = handoffs
         self._lock = lock
 
     async def notify_outcome(self, outcome: ProcessOutcome) -> None:
-        if outcome.quote_id is not None:
+        # Solo lo que este procesamiento registró (con su pago guardado) mueve la sesión.
+        if outcome.quote_id is not None and outcome.payment_id is not None:
             await self._safely(outcome.quote_id, self._payer_notice, outcome)
         await self.notify_voided_links(outcome.voided_quote_ids)
 
@@ -116,26 +116,19 @@ class BotPaymentNotifier:
         self, target: _Target, quote_id: UUID, outcome: ProcessOutcome | None
     ) -> None:
         assert outcome is not None
-        if outcome.status is ProcessStatus.VERIFIED:
-            await self._send(target, texts.PAYMENT_APPROVED)
-            await self._mark_approved(target, quote_id)
-        elif outcome.status is ProcessStatus.MANUAL_REVIEW:
-            await self._handoff(
-                target, texts.PAYMENT_CONFIRMING, "payment_review", payments.PAYMENT_REVIEW_NOTE
-            )
-        elif outcome.status is ProcessStatus.DUPLICATE:
-            await self._handoff(
-                target,
-                texts.PAYMENT_DUPLICATE_HANDOFF,
-                "payment_duplicate",
-                payments.PAYMENT_DUPLICATE_NOTE,
-            )
-        else:
+        change = _SESSION_CHANGES.get(outcome.status)
+        if change is None:
             return
+        state, note = change
+        stored = await self._sessions.get(target.conversation_id)
+        updated = payments.apply_payment_state(stored, quote_id, state, note=note)
+        if updated is not None:
+            await self._sessions.save(target.conversation_id, updated)
         get_logger("bot").info(
-            "payment_notice_sent",
+            "payment_session_updated",
             conversation_id=target.conversation_id,
             outcome=outcome.status,
+            changed=updated is not None,
         )
 
     async def _voided_notice(
@@ -174,46 +167,4 @@ class BotPaymentNotifier:
         async with self._unit_of_work() as tx:
             await tx.enqueue_message.execute(
                 recipient=target.phone, message_type=MessageType.TEXT, payload={"body": text}
-            )
-
-    async def _mark_approved(self, target: _Target, quote_id: UUID) -> None:
-        stored = await self._sessions.get(target.conversation_id)
-        if stored is None:
-            return
-        menu = BotSession.from_dict(dict(stored))
-        if menu is not None:
-            if menu.quote_id == str(quote_id):
-                menu.step, menu.options, menu.payment_checks = BotStep.PAYMENT_APPROVED, [], 0
-                await self._sessions.save(target.conversation_id, menu.to_dict())
-            return
-        agent = AgentSession.from_dict(stored)
-        if agent is not None and agent.quote_id == str(quote_id):
-            agent.payment_checks = 0
-            agent.history = trim_history(
-                [*agent.history, LlmMessage(LlmRole.ASSISTANT, texts.PAYMENT_APPROVED)]
-            )
-            await self._sessions.save(target.conversation_id, agent.to_dict())
-
-    async def _handoff(self, target: _Target, reply: str, reason: str, note: str) -> None:
-        """Como la derivación del turno (US-27): aviso, sesión olvidada y conversación al humano."""
-
-        log = get_logger("bot")
-        stored = await self._sessions.get(target.conversation_id)
-        summary = receipt_summary(stored_session_summary(stored), note)
-        await self._send(target, reply)
-        await self._sessions.clear(target.conversation_id)
-        try:
-            await self._messaging.set_conversation_status(
-                target.conversation_id, ConversationStatus.HUMAN
-            )
-        except Exception as error:
-            log.error(
-                "payment_notice_handoff_status_failed",
-                conversation_id=target.conversation_id,
-                error_type=type(error).__name__,
-            )
-            return
-        if self._handoffs is not None:
-            await self._handoffs.record(
-                target.conversation_id, target.phone, reason=reason, summary=summary
             )

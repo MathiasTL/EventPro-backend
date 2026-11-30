@@ -8,7 +8,7 @@ from sqlalchemy import Select, func, inspect, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.application.dtos.payment_dto import PaymentFilters
+from app.application.dtos.payment_dto import ATTENTION_STATUSES, PaymentFilters
 from app.domain.entities.payment import Payment, PaymentConcept, PaymentValidationStatus
 from app.infrastructure.adapters.secondary.persistence.mappers.payment_mapper import (
     payment_to_domain,
@@ -76,6 +76,10 @@ class SqlAlchemyPaymentRepository:
             stmt = stmt.where(PaymentModel.created_at >= filters.from_date)
         if filters.to_date is not None:
             stmt = stmt.where(PaymentModel.created_at <= filters.to_date)
+        if filters.attention:
+            stmt = stmt.where(
+                PaymentModel.validation_status.in_([status.value for status in ATTENTION_STATUSES])
+            )
         return stmt
 
     async def list_for_payment(self, filters: PaymentFilters) -> Sequence[Payment]:

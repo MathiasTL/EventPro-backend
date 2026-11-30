@@ -92,8 +92,18 @@ class PaymentFilters:
     event_id: UUID | None = None
     from_date: datetime | None = None
     to_date: datetime | None = None
+    # Pendientes de validar por un encargado (spec 10, 4.5): el indicador persistente del panel.
+    attention: bool = False
     page: int = 1
     page_size: int = 20
+
+
+# Estados que necesitan a un encargado: comprobante por validar, aprobación manual y devolución.
+ATTENTION_STATUSES = (
+    PaymentValidationStatus.PENDING_VERIFICATION,
+    PaymentValidationStatus.REQUIRES_MANUAL_APPROVAL,
+    PaymentValidationStatus.REFUND_PENDING,
+)
 
 
 @dataclass(frozen=True)
