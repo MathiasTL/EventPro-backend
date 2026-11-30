@@ -144,7 +144,9 @@ async def test_simultaneous_requests_with_one_request_id_queue_exactly_one_job(
 async def test_a_bad_signature_touches_neither_the_key_nor_the_queue(webhook_app) -> None:
     payment_id, request_id = _payment_id(), str(uuid4())
     headers = _headers(payment_id, request_id)
-    headers["x-signature"] = headers["x-signature"][:-1] + "0"
+    # Cambia siempre el último dígito (si ya era "0", reemplazarlo por "0" dejaba la firma válida).
+    last = headers["x-signature"][-1]
+    headers["x-signature"] = headers["x-signature"][:-1] + ("1" if last == "0" else "0")
     transport = httpx.ASGITransport(app=webhook_app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         response = await client.post(

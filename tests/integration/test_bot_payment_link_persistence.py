@@ -1,6 +1,6 @@
 """Link de pago en la transacción del bot y "ya pagué" sobre PostgreSQL real (spec 10, fase 5)."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from itertools import count
 from typing import Any
 from uuid import uuid4
@@ -164,12 +164,13 @@ async def test_find_by_quote_id_returns_the_latest_link(scenario: Any) -> None:
     # Un rango propio: otras pruebas del módulo crean conversaciones con ids bajos.
     base = 1_500_000_000 + uuid4().int % 100_000_000
     first_id, second_id = base, base + 1
-    # Una transacción por vínculo: la hora de la base es la de cada transacción.
-    for conversation_id in (first_id, second_id):
+    # Una transacción por vínculo y horas distintas: dos datetime.now() seguidos pueden
+    # coincidir (resolución del reloj en Windows) y el orden quedaría empatado.
+    for offset, conversation_id in enumerate((first_id, second_id)):
         async with scenario[1]() as session, session.begin():
             repository = SqlAlchemyConversationLinkRepository(session)
             link = await repository.ensure(conversation_id, None, now)
-            link.link_quote(quote_id, at=datetime.now(UTC))
+            link.link_quote(quote_id, at=now + timedelta(seconds=offset))
             await repository.save(link)
     async with scenario[1]() as session:
         repository = SqlAlchemyConversationLinkRepository(session)
