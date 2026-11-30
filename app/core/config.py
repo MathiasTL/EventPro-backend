@@ -10,10 +10,11 @@ from decimal import Decimal
 from functools import lru_cache
 from typing import Annotated, Self
 
-from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic import Field, SecretStr, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
-# Entornos donde la configuración de Chatwoot (incluido el secreto del webhook) es obligatoria.
+# Entornos donde la configuración de Chatwoot (incluido el secreto del webhook) es obligatoria;
+# también exigen el secreto del webhook de Mercado Pago cuando hay token.
 _CHATWOOT_REQUIRED_ENVIRONMENTS = frozenset({"staging", "production"})
 
 
@@ -99,6 +100,25 @@ class Settings(BaseSettings):
     openai_model: str = "gpt-6-luna"
     openai_timeout_seconds: float = Field(default=15.0, gt=0)
 
+    # --- Link de pago del adelanto con Mercado Pago Checkout Pro (spec 10) ---
+    # Sin token, o con la función desactivada, no se crean links: el bot ofrece el camino manual.
+    mercadopago_enabled: bool = True
+    mercadopago_access_token: SecretStr = SecretStr("")
+    # Clave secreta de las notificaciones (firma x-signature del webhook).
+    mercadopago_webhook_secret: SecretStr = SecretStr("")
+    # URL HTTPS pública del webhook; vacía, Mercado Pago no notifica y queda la consulta periódica.
+    mercadopago_notification_url: str = ""
+    # Página a la que vuelve el cliente tras pagar; vacía, Checkout Pro no redirige.
+    mercadopago_back_url: str = ""
+    mercadopago_api_base_url: str = "https://api.mercadopago.com"
+    mercadopago_timeout_seconds: float = Field(default=10.0, gt=0)
+    mercadopago_connect_timeout_seconds: float = Field(default=3.0, gt=0)
+    # Consulta periódica de pagos de links vigentes (4.2) y margen de vencimiento (4.8).
+    mercadopago_poll_interval_seconds: int = Field(default=60, gt=0)
+    mercadopago_expiry_grace_minutes: int = Field(default=5, gt=0)
+    # Vigencia mínima para crear un link (D3, sección 9.1).
+    mercadopago_min_link_minutes: int = Field(default=60, gt=0)
+
     # --- Almacenamiento de comprobantes/evidencias (E5) ---
     storage_backend: str = "local"
     local_storage_path: str = "./uploads"
@@ -160,6 +180,22 @@ class Settings(BaseSettings):
             raise ValueError("CHATWOOT_BASE_URL debe comenzar con http:// o https://")
         return value
 
+    @field_validator("mercadopago_notification_url", "mercadopago_back_url", mode="after")
+    @classmethod
+    def _mercadopago_urls(cls, value: str, info: ValidationInfo) -> str:
+        value = value.strip()
+        if value and not value.startswith("https://"):
+            raise ValueError(f"{str(info.field_name).upper()} debe ser una URL HTTPS")
+        return value
+
+    @field_validator("mercadopago_api_base_url", mode="after")
+    @classmethod
+    def _mercadopago_api_base_url(cls, value: str) -> str:
+        value = value.strip().rstrip("/")
+        if not value.startswith("https://"):
+            raise ValueError("MERCADOPAGO_API_BASE_URL debe ser una URL HTTPS")
+        return value
+
     @property
     def chatwoot_enabled(self) -> bool:
         """El adaptador real de Chatwoot se activa al definir la URL base."""
@@ -173,6 +209,42 @@ class Settings(BaseSettings):
         return self.openai_api_key is not None and bool(
             self.openai_api_key.get_secret_value().strip()
         )
+
+    @property
+    def mercadopago_configured(self) -> bool:
+        """Se crean links de pago si la función está activa y hay token de acceso."""
+
+        return self.mercadopago_enabled and bool(
+            self.mercadopago_access_token.get_secret_value().strip()
+        )
+
+    @model_validator(mode="after")
+    def _mercadopago_configuration_is_consistent(self) -> Self:
+        # Sin margen de al menos un intervalo, una cotización vencería antes de la última
+        # consulta que podría detectar su pago (4.8).
+        if self.mercadopago_expiry_grace_minutes * 60 < self.mercadopago_poll_interval_seconds:
+            raise ValueError(
+                "MERCADOPAGO_EXPIRY_GRACE_MINUTES debe cubrir al menos un intervalo de "
+                "MERCADOPAGO_POLL_INTERVAL_SECONDS"
+            )
+        if self.mercadopago_configured and self.app_env in _CHATWOOT_REQUIRED_ENVIRONMENTS:
+            # En staging y producción el webhook es público: sin secreto no se puede validar.
+            missing = [
+                name
+                for name, present in {
+                    "MERCADOPAGO_NOTIFICATION_URL": bool(self.mercadopago_notification_url),
+                    "MERCADOPAGO_WEBHOOK_SECRET": bool(
+                        self.mercadopago_webhook_secret.get_secret_value().strip()
+                    ),
+                }.items()
+                if not present
+            ]
+            if missing:
+                raise ValueError(
+                    f"APP_ENV={self.app_env} con MERCADOPAGO_ACCESS_TOKEN requiere definir "
+                    "también: " + ", ".join(missing)
+                )
+        return self
 
     @model_validator(mode="after")
     def _chatwoot_configuration_is_complete(self) -> Self:

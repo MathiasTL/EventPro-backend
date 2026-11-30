@@ -63,6 +63,7 @@ from app.application.ports.output.manual_booking_port import IBookingDocuments, 
 from app.application.ports.output.messaging_port import IMessagingPort
 from app.application.ports.output.outbox_repository_port import IOutboxRepositoryPort
 from app.application.ports.output.payment_evidence_storage_port import IPaymentEvidenceStoragePort
+from app.application.ports.output.payment_gateway_port import IPaymentGatewayPort
 from app.application.ports.output.payment_repository_port import IPaymentRepositoryPort
 from app.application.ports.output.pre_show_payment_verification_port import (
     IPreShowPaymentVerificationPort,
@@ -157,6 +158,7 @@ from app.application.use_cases.users.get_user import GetUserUseCase
 from app.application.use_cases.users.list_users import ListUsersUseCase
 from app.application.use_cases.users.update_user import UpdateUserUseCase
 from app.core.config import get_settings
+from app.core.logging import get_logger
 from app.domain.services.concurrency_evaluator import ConcurrencyEvaluator
 from app.domain.services.financial_engine import FinancialEngine
 from app.domain.services.inventory_availability import InventoryAvailabilityService
@@ -198,6 +200,13 @@ from app.infrastructure.adapters.secondary.external_services.fake_messaging_adap
 )
 from app.infrastructure.adapters.secondary.external_services.fake_route_estimator_adapter import (
     FakeRouteEstimatorAdapter,
+)
+from app.infrastructure.adapters.secondary.external_services.mercado_pago.mercado_pago_adapter import (  # noqa: E501
+    MercadoPagoPaymentGatewayAdapter,
+)
+from app.infrastructure.adapters.secondary.external_services.mercado_pago.mercado_pago_client import (  # noqa: E501
+    MercadoPagoClient,
+    build_mercado_pago_http_client,
 )
 from app.infrastructure.adapters.secondary.external_services.openai.openai_language_model_adapter import (  # noqa: E501
     OpenAILanguageModelAdapter,
@@ -473,6 +482,43 @@ def _chatwoot_client() -> ChatwootClient | None:
         get_chatwoot_http_client(),
         bot_token=settings.chatwoot_bot_token.get_secret_value(),
         agent_token=settings.chatwoot_agent_token.get_secret_value(),
+    )
+
+
+@lru_cache
+def get_mercado_pago_http_client() -> httpx.AsyncClient:
+    """Cliente HTTP compartido de Mercado Pago; lo cierra ``shutdown_infrastructure``."""
+
+    settings = get_settings()
+    return build_mercado_pago_http_client(
+        base_url=settings.mercadopago_api_base_url,
+        timeout_seconds=settings.mercadopago_timeout_seconds,
+        connect_timeout_seconds=settings.mercadopago_connect_timeout_seconds,
+    )
+
+
+@lru_cache
+def get_payment_gateway_port() -> IPaymentGatewayPort | None:
+    """Mercado Pago si está activo y hay token; si no, ``None`` y los casos de uso no crean links.
+
+    La advertencia se registra una vez por proceso (el proveedor está en caché).
+    """
+
+    settings = get_settings()
+    if not settings.mercadopago_configured:
+        get_logger("mercado_pago").warning(
+            "mercado_pago_disabled",
+            reason="feature_off" if not settings.mercadopago_enabled else "missing_access_token",
+        )
+        return None
+    client = MercadoPagoClient(
+        get_mercado_pago_http_client(),
+        access_token=settings.mercadopago_access_token.get_secret_value(),
+    )
+    return MercadoPagoPaymentGatewayAdapter(
+        client,
+        notification_url=settings.mercadopago_notification_url,
+        back_url=settings.mercadopago_back_url,
     )
 
 
@@ -960,6 +1006,8 @@ def clear_application_caches() -> None:
     get_dispatch_due_messages_use_case.cache_clear()
     get_chatwoot_http_client.cache_clear()
     _chatwoot_client.cache_clear()
+    get_mercado_pago_http_client.cache_clear()
+    get_payment_gateway_port.cache_clear()
     get_gateway_event_port.cache_clear()
     get_process_gateway_event_use_case.cache_clear()
     get_inbox_lookup.cache_clear()
@@ -989,6 +1037,8 @@ async def shutdown_infrastructure() -> None:
     get_cache_port.cache_clear()
     if get_chatwoot_http_client.cache_info().currsize:
         await get_chatwoot_http_client().aclose()
+    if get_mercado_pago_http_client.cache_info().currsize:
+        await get_mercado_pago_http_client().aclose()
     if get_arq_pool.cache_info().currsize:
         await get_arq_pool().aclose()
     clear_application_caches()
