@@ -176,7 +176,10 @@ async def test_startup_wires_the_use_case_and_warns_about_the_fake_gateway(
     try:
         assert isinstance(ctx["dispatch_due_messages"], DispatchDueMessages)
         assert isinstance(ctx["dispatch_lock"], asyncio.Lock)
-        assert [entry["event"] for entry in logs] == ["worker_using_fake_messaging"]
+        # Sin token de Mercado Pago el contenedor avisa que no habrá links (spec 10).
+        assert [entry["event"] for entry in logs if entry["event"] != "mercado_pago_disabled"] == [
+            "worker_using_fake_messaging"
+        ]
     finally:
         await worker.shutdown(ctx)
 
@@ -197,6 +200,6 @@ async def test_startup_does_not_warn_about_the_fake_gateway_when_chatwoot_is_con
         await worker.startup(ctx)
     try:
         assert isinstance(ctx["dispatch_due_messages"], DispatchDueMessages)
-        assert logs == []
+        assert [entry for entry in logs if entry["event"] != "mercado_pago_disabled"] == []
     finally:
         await worker.shutdown(ctx)

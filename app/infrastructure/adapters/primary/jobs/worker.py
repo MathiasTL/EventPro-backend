@@ -1,8 +1,8 @@
 """WorkerSettings de arq: adaptador primario de tareas programadas (ADR-08).
 
 Proceso aparte (servicio ``worker`` de Docker Compose). No contiene lógica de negocio: cada
-tarea invoca un caso de uso. Despacha la cola ``outbox_messages`` y procesa los eventos que
-entrega el webhook del gateway.
+tarea invoca un caso de uso. Despacha la cola ``outbox_messages``, procesa los eventos que
+entrega el webhook del gateway y los pagos que notifica Mercado Pago.
 """
 
 import asyncio
@@ -21,10 +21,14 @@ from app.infrastructure.adapters.secondary.persistence.database import get_sessi
 from app.infrastructure.adapters.secondary.queue.arq_gateway_event_queue import (
     PROCESS_GATEWAY_EVENT_JOB,
 )
+from app.infrastructure.adapters.secondary.queue.arq_payment_notification_queue import (
+    PROCESS_MERCADO_PAGO_PAYMENT_JOB,
+)
 from app.infrastructure.di.containers import (
     get_dispatch_due_messages_use_case,
     get_expire_due_quotes_use_case,
     get_process_gateway_event_use_case,
+    get_process_mercado_pago_payment_use_case,
     shutdown_infrastructure,
 )
 
@@ -39,6 +43,11 @@ CYCLE_TIMEOUT_SECONDS = 55
 GATEWAY_EVENT_MAX_TRIES = 5
 GATEWAY_EVENT_TIMEOUT_SECONDS = 30
 GATEWAY_EVENT_RETRY_BASE_SECONDS = 5
+# Pagos de Mercado Pago: si la API no responde, cuatro reintentos con espera 10, 20, 40 y 80 s.
+# Después el trabajo termina; la consulta periódica (fase 6) es el respaldo.
+MERCADO_PAGO_PAYMENT_MAX_TRIES = 5
+MERCADO_PAGO_PAYMENT_TIMEOUT_SECONDS = 60
+MERCADO_PAGO_PAYMENT_RETRY_BASE_SECONDS = 10
 
 
 async def startup(ctx: dict[str, Any]) -> None:
@@ -47,6 +56,7 @@ async def startup(ctx: dict[str, Any]) -> None:
     ctx["dispatch_lock"] = asyncio.Lock()
     ctx["dispatch_due_messages"] = get_dispatch_due_messages_use_case()
     ctx["process_gateway_event"] = get_process_gateway_event_use_case()
+    ctx["process_mercado_pago_payment"] = get_process_mercado_pago_payment_use_case()
     if not settings.chatwoot_enabled:
         get_logger("worker").warning(
             "worker_using_fake_messaging",
@@ -108,6 +118,27 @@ async def process_gateway_event(
     return outcome.value
 
 
+async def process_mercado_pago_payment(ctx: dict[str, Any], mp_payment_id: str) -> str:
+    """Procesa un pago notificado por Mercado Pago (spec 10, 4.1).
+
+    Solo se reintenta cuando Mercado Pago no respondió; cualquier otro resultado es definitivo
+    porque ``ProcessMercadoPagoPayment`` es idempotente y ya registró lo que correspondía.
+    """
+
+    job_try = int(ctx.get("job_try", 1))
+    outcome = await ctx["process_mercado_pago_payment"].execute(mp_payment_id)
+    if outcome.retryable:
+        if job_try >= MERCADO_PAGO_PAYMENT_MAX_TRIES:
+            get_logger("worker").error(
+                "mercado_pago_payment_retries_exhausted",
+                mp_payment_id=mp_payment_id,
+                job_try=job_try,
+            )
+        else:
+            raise Retry(defer=MERCADO_PAGO_PAYMENT_RETRY_BASE_SECONDS << (job_try - 1))
+    return str(outcome.status.value)
+
+
 async def expire_due_quotes(ctx: dict[str, Any]) -> int:
     """RN-09: un minuto; la transacción y el commit pertenecen al adaptador primario."""
     async with get_sessionmaker()() as session, session.begin():
@@ -135,7 +166,15 @@ class WorkerSettings:
             max_tries=GATEWAY_EVENT_MAX_TRIES,
             keep_result=0,
             timeout=GATEWAY_EVENT_TIMEOUT_SECONDS,
-        )
+        ),
+        func(
+            process_mercado_pago_payment,
+            name=PROCESS_MERCADO_PAGO_PAYMENT_JOB,
+            max_tries=MERCADO_PAGO_PAYMENT_MAX_TRIES,
+            # Sin resultado guardado: una notificación posterior del mismo pago puede encolarse.
+            keep_result=0,
+            timeout=MERCADO_PAGO_PAYMENT_TIMEOUT_SECONDS,
+        ),
     ]
     cron_jobs = [
         cron(expire_due_quotes, name="expire_due_quotes", second=0, unique=True, max_tries=1),

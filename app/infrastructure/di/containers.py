@@ -69,6 +69,9 @@ from app.application.ports.output.messaging_port import IMessagingPort
 from app.application.ports.output.outbox_repository_port import IOutboxRepositoryPort
 from app.application.ports.output.payment_evidence_storage_port import IPaymentEvidenceStoragePort
 from app.application.ports.output.payment_gateway_port import IPaymentGatewayPort
+from app.application.ports.output.payment_notification_queue_port import (
+    IPaymentNotificationQueuePort,
+)
 from app.application.ports.output.payment_repository_port import IPaymentRepositoryPort
 from app.application.ports.output.pre_show_payment_verification_port import (
     IPreShowPaymentVerificationPort,
@@ -145,6 +148,9 @@ from app.application.use_cases.payment.list_payments import ListPaymentsUseCase
 from app.application.use_cases.payment.process_mercado_pago_payment import (
     ProcessMercadoPagoPayment,
 )
+from app.application.use_cases.payment.receive_mercado_pago_notification import (
+    ReceiveMercadoPagoNotification,
+)
 from app.application.use_cases.payment.refund_payment import RefundPaymentUseCase
 from app.application.use_cases.payment.register_advance_payment import RegisterAdvancePaymentUseCase
 from app.application.use_cases.payment.register_payment_receipt import (
@@ -184,6 +190,7 @@ from app.infrastructure.adapters.secondary.cache.redis_conversation_session_adap
     RedisConversationSessionAdapter,
 )
 from app.infrastructure.adapters.secondary.cache.redis_event_dedup_adapter import (
+    MERCADO_PAGO_KEY_PREFIX,
     RedisEventDedupAdapter,
 )
 from app.infrastructure.adapters.secondary.cache.redis_lock_adapter import RedisLockAdapter
@@ -299,6 +306,9 @@ from app.infrastructure.adapters.secondary.persistence.user_repository import (
 )
 from app.infrastructure.adapters.secondary.queue.arq_gateway_event_queue import (
     ArqGatewayEventQueue,
+)
+from app.infrastructure.adapters.secondary.queue.arq_payment_notification_queue import (
+    ArqPaymentNotificationQueue,
 )
 from app.infrastructure.adapters.secondary.signature.pades_signature_adapter import (
     PadesSignatureAdapter,
@@ -783,6 +793,23 @@ def get_receive_gateway_event_use_case() -> ReceiveGatewayEvent:
 
 
 @lru_cache
+def get_mercado_pago_dedup_port() -> IEventDedupPort:
+    return RedisEventDedupAdapter(get_redis_client(), key_prefix=MERCADO_PAGO_KEY_PREFIX)
+
+
+@lru_cache
+def get_payment_notification_queue_port() -> IPaymentNotificationQueuePort:
+    return ArqPaymentNotificationQueue(get_arq_pool())
+
+
+@lru_cache
+def get_receive_mercado_pago_notification_use_case() -> ReceiveMercadoPagoNotification:
+    return ReceiveMercadoPagoNotification(
+        get_mercado_pago_dedup_port(), get_payment_notification_queue_port()
+    )
+
+
+@lru_cache
 def get_document_source_port() -> IDocumentSourcePort:
     return StorageDocumentSource(get_sessionmaker())
 
@@ -1102,6 +1129,9 @@ def clear_application_caches() -> None:
     get_event_dedup_port.cache_clear()
     get_gateway_event_queue_port.cache_clear()
     get_receive_gateway_event_use_case.cache_clear()
+    get_mercado_pago_dedup_port.cache_clear()
+    get_payment_notification_queue_port.cache_clear()
+    get_receive_mercado_pago_notification_use_case.cache_clear()
 
 
 async def shutdown_infrastructure() -> None:

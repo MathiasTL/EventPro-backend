@@ -82,7 +82,9 @@ def _ctx(use_case: _RecordingUseCase, job_try: int | None = 1) -> dict[str, Any]
 
 
 def test_the_job_is_registered_with_bounded_tries_and_no_kept_result(worker: ModuleType) -> None:
-    (job,) = worker.WorkerSettings.functions
+    (job,) = [
+        job for job in worker.WorkerSettings.functions if job.name == PROCESS_GATEWAY_EVENT_JOB
+    ]
 
     assert job.name == PROCESS_GATEWAY_EVENT_JOB == "process_gateway_event"
     assert job.coroutine is worker.process_gateway_event
