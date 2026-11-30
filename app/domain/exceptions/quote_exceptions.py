@@ -84,3 +84,7 @@ class ClientNotFoundError(ResourceNotFoundError):
     """El cliente solicitado no existe."""
 
     code = "client-not-found"
+
+
+class QuoteAlreadyConvertedError(InvalidQuoteStateError):
+    """La cotización ya se convirtió en evento: su adelanto ya está pagado (spec 10, C7)."""

@@ -24,6 +24,12 @@ from app.application.dtos.messaging_dto import (
     ConversationSummary,
     MessageAttachment,
 )
+from app.application.dtos.payment_link_dto import (
+    NoLinkReason,
+    PaymentCheckResult,
+    PaymentCheckStatus,
+    PaymentLinkResult,
+)
 from app.application.ports.output.bot_unit_of_work_port import BotTransaction
 from app.application.ports.output.catalog_read_port import ICatalogReadPort
 from app.application.ports.output.conversation_link_repository_port import (
@@ -36,6 +42,8 @@ from app.application.use_cases.bot.bot_handoff import BotHandoffRecorder
 from app.application.use_cases.bot.handle_incoming_message import HandleIncomingMessage
 from app.application.use_cases.bot.payment_receipt import PaymentReceiptHandler
 from app.application.use_cases.messaging.enqueue_message import EnqueueMessage
+from app.domain.entities.payment_link import PaymentLink
+from app.domain.entities.quote import QuoteStatus
 from app.domain.exceptions.resource_exceptions import ResourceNotFoundError
 from app.domain.exceptions.storage_exceptions import EvidenceValidationError
 from app.domain.value_objects.phone_number import PhoneNumber
@@ -202,6 +210,45 @@ class FakeReceiptStorage:
         return self.stored[evidence_path]
 
 
+class FakeCreatePaymentLink:
+    """Link de pago en memoria: con ``reason`` en ``None`` crea el link y pasa a PAYMENT_STARTED."""
+
+    def __init__(self, store: FakeQuoteStore) -> None:
+        self.store = store
+        self.reason: NoLinkReason | None = None
+        self.calls: list[UUID] = []
+
+    async def execute(self, quote_id: UUID) -> PaymentLinkResult:
+        self.calls.append(quote_id)
+        if self.reason is not None:
+            return PaymentLinkResult(None, self.reason)
+        quote = self.store.get_quote(quote_id)
+        quote.status = QuoteStatus.PAYMENT_STARTED
+        number = len(self.calls)
+        return PaymentLinkResult(
+            PaymentLink(
+                quote_id=quote_id,
+                preference_id=f"pref-{number}",
+                checkout_url=f"https://mp.test/checkout?pref_id=pref-{number}",
+                expires_at=quote.expires_at,
+            )
+        )
+
+
+class FakeCheckPayment:
+    """ "Ya pagué" en memoria: responde los resultados en orden; sin más, no encontró el pago."""
+
+    def __init__(self) -> None:
+        self.results: list[PaymentCheckResult] = []
+        self.calls: list[UUID] = []
+
+    async def execute(self, quote_id: UUID) -> PaymentCheckResult:
+        self.calls.append(quote_id)
+        if self.results:
+            return self.results.pop(0)
+        return PaymentCheckResult(PaymentCheckStatus.NOT_FOUND)
+
+
 class FakeRegisterReceipt:
     """Registro del adelanto del bot: guarda las llamadas y puede fallar a pedido."""
 
@@ -270,17 +317,23 @@ class BotHarness:
         lock: FakeLock | None = None,
         model: ILanguageModelPort | None = None,
         turn_budget_seconds: float = 20.0,
+        payments: bool = False,
     ) -> None:
         self.outbox = InMemoryOutboxStore()
         self.quotes = FakeQuoteStore()
-        self.create_quote = FakeCreateQuote(self.quotes)
-        self.pay_advance = FakePayAdvance(self.quotes)
+        self.clock = FixedClock()
+        # Con link de pago, las cotizaciones usan el reloj del arnés para que su vencimiento
+        # tenga sentido; sin él, los fakes conservan su reloj fijo de siempre.
+        quote_clock = self.clock if payments else None
+        self.create_quote = FakeCreateQuote(self.quotes, clock=quote_clock)
+        self.pay_advance = FakePayAdvance(self.quotes, clock=quote_clock)
+        self.payment_link = FakeCreatePaymentLink(self.quotes) if payments else None
+        self.payment_check = FakeCheckPayment() if payments else None
         self.catalog = catalog or FakeCatalog()
         self.sessions = InMemoryConversationSessionAdapter()
         self.messaging = RecordingMessaging()
         self.storage = FakeReceiptStorage()
         self.register_receipt = FakeRegisterReceipt()
-        self.clock = FixedClock()
         self.create_quote_override: Any = None
         self.links = InMemoryConversationLinkRepository()
         self.link_uow = _LinkUnitOfWork(self.links)
@@ -329,6 +382,8 @@ class BotHarness:
                 register_receipt=self.register_receipt,
                 catalog=self.catalog,
                 conversation_links=links,
+                create_payment_link=self.payment_link,
+                check_payment=self.payment_check,
             )
 
     @property

@@ -10,6 +10,10 @@ from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 
+from app.application.ports.input.payment_link_port import (
+    ICheckPaymentPort,
+    ICreatePaymentLinkPort,
+)
 from app.application.ports.input.payment_receipt_port import IRegisterPaymentReceiptPort
 from app.application.ports.input.quote_create_port import ICreateQuotePort
 from app.application.ports.input.quote_lifecycle_port import IPayAdvancePort
@@ -31,6 +35,11 @@ class BotTransaction:
     catalog: ICatalogReadPort
     # El vínculo con la cotización se confirma o revierte con ella (spec 09, 6.2).
     conversation_links: IConversationLinkRepositoryPort
+    # Link de Mercado Pago en la misma transacción que la cotización (spec 10); ``None`` si el
+    # entorno no lo ofrece, y el bot sigue con el camino manual.
+    create_payment_link: ICreatePaymentLinkPort | None = None
+    # "Ya pagué": consulta y procesa en transacciones propias, no en la del turno.
+    check_payment: ICheckPaymentPort | None = None
 
 
 # Abre la unidad de trabajo: confirma al salir sin error y revierte si el bloque falla.

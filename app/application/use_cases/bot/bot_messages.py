@@ -43,6 +43,48 @@ RECEIPT_REGISTERED = (
 RECEIPT_UNREADABLE = (
     "No pudimos leer el archivo. Envía la captura del comprobante como imagen o PDF (máximo 5 MB)."
 )
+# --- Link de pago con Mercado Pago (spec 10, sección 5) ---
+PAYMENT_CONFIRMING = (
+    "🙌 Recibimos tu pago. Estamos confirmando tu fecha; te escribimos en unos minutos."
+)
+PAYMENT_APPROVED = "✅ ¡Pago aprobado! En breve te enviaremos tu contrato 🎉"
+PAYMENT_APPROVED_FOLLOW_UP = (
+    "✅ Tu pago ya está aprobado y en breve te enviaremos tu contrato. "
+    'Escribe "menú" para cotizar otro evento o "asesor" para hablar con un encargado.'
+)
+PAYMENT_NOT_REFLECTED = (
+    "⏳ Aún no vemos tu pago reflejado. Inténtalo de nuevo en unos minutos escribiendo "
+    '"ya pagué". Si pagaste por Yape o transferencia, envía aquí la captura del comprobante.'
+)
+PAYMENT_NOT_FOUND_HANDOFF = (
+    "Seguimos sin ver tu pago, así que te comunico con un encargado para revisarlo contigo 🙌"
+)
+PAYMENT_DUPLICATE_HANDOFF = (
+    "🧾 Tu adelanto ya figura pagado, así que un encargado revisará este pago contigo para "
+    "evitar un cobro doble."
+)
+PAYMENT_LINK_UNAVAILABLE = (
+    "😔 En este momento no pudimos generar tu link de pago. Puedes pagar el adelanto por Yape, "
+    "Plin o transferencia:"
+)
+PAYMENT_LINK_HANDOFF = "Un encargado te acompañará con el pago de tu adelanto 🙌"
+PAYMENT_LINK_EXPIRED = (
+    '⏳ Tu link de pago ya venció. Si quieres pagar por Yape o transferencia, escribe "Yape", o '
+    '"asesor" para hablar con un encargado.'
+)
+QUOTE_RENEWED = (
+    "⏳ Tu cotización anterior venció, así que te preparamos una nueva con la disponibilidad y "
+    "los precios actualizados."
+)
+PAYMENT_LINK_VOIDED = (
+    "😔 Lo sentimos: el horario de tu evento ya no está disponible porque otra reserva se "
+    'confirmó antes. Escribe "menú" para elegir otra fecha o "asesor" para hablar con un '
+    "encargado."
+)
+RECEIPT_POSSIBLE_DUPLICATE = (
+    "🧾 Recibimos tu comprobante. Tu adelanto ya figura pagado, así que un encargado lo revisará "
+    "contigo para evitar un cobro doble."
+)
 OTHER_DATE = "Elegir otra fecha u horario"
 TALK_TO_A_PERSON = "Hablar con un encargado"
 PAY_ADVANCE = "Pagar adelanto"
@@ -178,3 +220,39 @@ def payment_instructions(result: PayAdvanceResultDTO) -> str:
             "y te confirmará la reserva.",
         ]
     )
+
+
+def payment_link_message(*, advance: Decimal, checkout_url: str, expires_at: datetime) -> str:
+    """Mensaje que sigue al resumen: monto, link, vencimiento en hora de Lima y alternativa."""
+
+    return "\n".join(
+        [
+            f"💳 Paga el adelanto de {money(advance)} con este link de Mercado Pago; con ese "
+            "pago agendamos tu evento:",
+            checkout_url,
+            "",
+            f"⏳ El link vence el {format_moment(expires_at)} (hora de Lima).",
+            "",
+            '📱 Si prefieres Yape o transferencia, escribe "Yape" y te enviamos los datos.',
+        ]
+    )
+
+
+def payment_link_reminder(*, checkout_url: str, expires_at: datetime) -> str:
+    return "\n".join(
+        [
+            f"💳 Tu link de pago sigue activo hasta el {format_moment(expires_at)} (hora de "
+            f"Lima): {checkout_url}",
+            "",
+            'Si ya pagaste, escribe "ya pagué". Si prefieres Yape o transferencia, escribe "Yape".',
+        ]
+    )
+
+
+def manual_payment_rejected(reason: str, checkout_url: str | None = None) -> str:
+    """Pago por Yape o transferencia rechazado: el motivo y, si sigue vigente, el link."""
+
+    text = f"😔 No pudimos validar tu pago: {reason}."
+    if checkout_url:
+        text += f" Puedes pagar el adelanto con este link de Mercado Pago: {checkout_url}"
+    return text

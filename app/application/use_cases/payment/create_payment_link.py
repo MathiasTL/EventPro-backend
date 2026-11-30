@@ -6,12 +6,11 @@ qué y quien llama ofrece el camino manual (Yape o transferencia). La llamada a 
 fuera de la transacción, que solo guarda el link y pasa la cotización a ``PAYMENT_STARTED``.
 """
 
-from dataclasses import dataclass
 from datetime import datetime, timedelta
-from enum import StrEnum
 from uuid import UUID
 
 from app.application.dtos.payment_gateway_dto import PaymentPreferenceRequest
+from app.application.dtos.payment_link_dto import NoLinkReason, PaymentLinkResult
 from app.application.ports.output.clock_port import IClockPort
 from app.application.ports.output.mercado_pago_unit_of_work_port import MercadoPagoUnitOfWork
 from app.application.ports.output.payment_gateway_port import IPaymentGatewayPort
@@ -22,28 +21,6 @@ from app.domain.exceptions.payment_gateway_exceptions import (
     PaymentGatewayRejectedError,
     PaymentGatewayUnavailableError,
 )
-
-
-class NoLinkReason(StrEnum):
-    GATEWAY_DISABLED = "GATEWAY_DISABLED"
-    GATEWAY_UNAVAILABLE = "GATEWAY_UNAVAILABLE"
-    GATEWAY_REJECTED = "GATEWAY_REJECTED"
-    VALIDITY_TOO_SHORT = "VALIDITY_TOO_SHORT"
-    QUOTE_NOT_FOUND = "QUOTE_NOT_FOUND"
-    QUOTE_NOT_OPEN = "QUOTE_NOT_OPEN"
-    # La cotización ya tuvo un link que se anuló o venció; no se crea otro (D4).
-    LINK_CLOSED = "LINK_CLOSED"
-    UNEXPECTED_ERROR = "UNEXPECTED_ERROR"
-
-
-@dataclass(frozen=True)
-class PaymentLinkResult:
-    link: PaymentLink | None
-    reason: NoLinkReason | None = None
-
-    @property
-    def created(self) -> bool:
-        return self.link is not None
 
 
 class CreatePaymentLink:
@@ -142,3 +119,6 @@ class CreatePaymentLink:
 
 def _description(quote: Quote) -> str:
     return f"Adelanto del evento del {quote.event_date:%d/%m/%Y}"
+
+
+__all__ = ["CreatePaymentLink", "NoLinkReason", "PaymentLinkResult"]

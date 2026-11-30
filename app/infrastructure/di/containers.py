@@ -141,6 +141,7 @@ from app.application.use_cases.payment.approve_overbooked_payment import (
     ApproveOverbookedPaymentUseCase,
 )
 from app.application.use_cases.payment.audit_payment import AuditPaymentUseCase
+from app.application.use_cases.payment.check_mercado_pago_payment import CheckMercadoPagoPayment
 from app.application.use_cases.payment.create_payment_link import CreatePaymentLink
 from app.application.use_cases.payment.get_payment import GetPaymentUseCase
 from app.application.use_cases.payment.get_payment_evidence import GetPaymentEvidenceUseCase
@@ -285,6 +286,9 @@ from app.infrastructure.adapters.secondary.persistence.repositories.sqlalchemy_p
 from app.infrastructure.adapters.secondary.persistence.repositories.sqlalchemy_schedule_read_adapters import (  # noqa: E501
     SqlAlchemyCrewScheduleReadAdapter,
     SqlAlchemyQuoteScheduleReadAdapter,
+)
+from app.infrastructure.adapters.secondary.persistence.session_bound_mercado_pago_unit_of_work import (  # noqa: E501
+    SessionBoundMercadoPagoUnitOfWork,
 )
 from app.infrastructure.adapters.secondary.persistence.sqlalchemy_bot_unit_of_work import (
     SqlAlchemyBotUnitOfWork,
@@ -600,6 +604,27 @@ def get_process_mercado_pago_payment_use_case() -> ProcessMercadoPagoPayment:
         get_mercado_pago_unit_of_work(),
         get_clock_port(),
         get_void_conflicting_payment_links_use_case(),
+    )
+
+
+@lru_cache
+def get_check_mercado_pago_payment_use_case() -> CheckMercadoPagoPayment:
+    return CheckMercadoPagoPayment(
+        get_payment_gateway_port(),
+        get_process_mercado_pago_payment_use_case(),
+        get_mercado_pago_unit_of_work(),
+        get_clock_port(),
+    )
+
+
+def build_bot_payment_link(session: AsyncSession) -> CreatePaymentLink:
+    """Link de pago en la transacción del turno del bot, con un SAVEPOINT por bloque (spec 10)."""
+
+    return CreatePaymentLink(
+        get_payment_gateway_port(),
+        SessionBoundMercadoPagoUnitOfWork(session, build_mercado_pago_transaction),
+        get_clock_port(),
+        min_validity=timedelta(minutes=get_settings().mercadopago_min_link_minutes),
     )
 
 
@@ -1114,6 +1139,7 @@ def clear_application_caches() -> None:
     get_create_payment_link_use_case.cache_clear()
     get_void_conflicting_payment_links_use_case.cache_clear()
     get_process_mercado_pago_payment_use_case.cache_clear()
+    get_check_mercado_pago_payment_use_case.cache_clear()
     get_gateway_event_port.cache_clear()
     get_process_gateway_event_use_case.cache_clear()
     get_inbox_lookup.cache_clear()
@@ -1439,6 +1465,8 @@ def build_bot_transaction(session: AsyncSession) -> BotTransaction:
         conversation_links=sqlalchemy_conversation_link_repository.SqlAlchemyConversationLinkRepository(
             session
         ),
+        create_payment_link=build_bot_payment_link(session),
+        check_payment=get_check_mercado_pago_payment_use_case(),
     )
 
 

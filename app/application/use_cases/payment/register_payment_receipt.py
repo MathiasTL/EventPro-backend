@@ -7,7 +7,11 @@ from app.application.ports.output.quote_repository_port import IQuoteRepositoryP
 from app.application.use_cases.payment.register_advance_payment import RegisterAdvancePaymentUseCase
 from app.domain.entities.payment import PaymentMethod
 from app.domain.entities.quote import QuoteStatus
-from app.domain.exceptions.quote_exceptions import InvalidQuoteStateError, QuoteNotFoundError
+from app.domain.exceptions.quote_exceptions import (
+    InvalidQuoteStateError,
+    QuoteAlreadyConvertedError,
+    QuoteNotFoundError,
+)
 
 
 class RegisterPaymentReceiptUseCase:
@@ -21,6 +25,8 @@ class RegisterPaymentReceiptUseCase:
         quote = await self._quotes.get_by_id(quote_id)
         if quote is None:
             raise QuoteNotFoundError("La cotización no existe.")
+        if quote.status is QuoteStatus.CONVERTED:
+            raise QuoteAlreadyConvertedError("El adelanto de la cotización ya está pagado.")
         if quote.status is not QuoteStatus.PAYMENT_STARTED:
             raise InvalidQuoteStateError("La cotización no espera un pago.")
         await self._register_advance.execute(

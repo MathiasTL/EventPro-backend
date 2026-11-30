@@ -8,6 +8,7 @@ class IRegisterPaymentReceiptPort(Protocol):
 
         El importe es el adelanto de la cotización y el medio queda sin especificar: el
         encargado lo confirma al verificar. No confirma la transacción. Lanza
-        ``QuoteNotFoundError``, ``InvalidQuoteStateError`` si la cotización ya no espera el
-        pago o ``ResourceInUseError`` si ya hay un adelanto pendiente o en revisión.
+        ``QuoteNotFoundError``, ``QuoteAlreadyConvertedError`` si la cotización ya se convirtió
+        (posible pago duplicado), ``InvalidQuoteStateError`` si ya no espera el pago o
+        ``ResourceInUseError`` si ya hay un adelanto pendiente o en revisión.
         """

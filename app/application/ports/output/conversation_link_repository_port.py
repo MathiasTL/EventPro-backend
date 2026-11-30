@@ -21,6 +21,13 @@ class IConversationLinkRepositoryPort(Protocol):
     async def get(self, conversation_id: int) -> ConversationLink | None:
         """Devuelve el vínculo por el id de la conversación en Chatwoot, o None."""
 
+    async def find_by_quote_id(self, quote_id: UUID) -> ConversationLink | None:
+        """Conversación vinculada a la cotización (la más reciente si hubiera varias), o None.
+
+        Sirve para responder al cliente cuando el pago llega por la notificación o la consulta
+        periódica de Mercado Pago (spec 10, 9.1).
+        """
+
     async def get_many(self, conversation_ids: Collection[int]) -> Sequence[ConversationLink]:
         """Devuelve los vínculos existentes del lote (los ausentes se omiten)."""
 

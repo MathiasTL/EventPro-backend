@@ -135,6 +135,7 @@ async def test_the_model_sees_the_prompt_the_tools_and_the_whole_history() -> No
         "list_catalog",
         "create_quote",
         "pay_advance",
+        "check_payment",
         "request_handoff",
     ]
     assert [(m.role, m.content) for m in second.messages] == [

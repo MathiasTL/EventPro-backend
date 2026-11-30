@@ -24,6 +24,27 @@ SKIP_WORDS = frozenset({"0", "no", "ninguno", "ninguna", "nada", "omitir", "cont
 YES_WORDS = frozenset({"si", "s", "yo proveo la movilidad", "yo la proveo"})
 NO_WORDS = frozenset({"no", "n"})
 
+# "Ya pagué" y variantes (spec 10, 4.2). "Pago" solo no basta: "ya pago" puede ser futuro.
+_ALREADY_PAID = re.compile(
+    r"\b(pague|pagamos|pagado|pagada|deposite|depositamos|transferi|transferimos|yapee"
+    r"|yapeamos|cancele|cancelamos)\b"
+    r"|\b(hice|hicimos|realice|realizamos|ya\s+esta)\s+((el|la)\s+)?"
+    r"(pago|deposito|transferencia)\b"
+)
+# Pedido del camino manual: Yape, Plin o transferencia (spec 10, 4.3).
+MANUAL_PAYMENT_WORDS = frozenset(
+    {
+        "yape",
+        "yapear",
+        "plin",
+        "transferencia",
+        "transferir",
+        "deposito",
+        "depositar",
+        "cuenta",
+        "cci",
+    }
+)
 _DATE = re.compile(r"(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{4})")
 _TIME = re.compile(r"(\d{1,2}):(\d{2})")
 _PUNCTUATION = ".,;:!?¡¿\"'"
@@ -43,6 +64,18 @@ def words(normalized: str) -> set[str]:
 
 def asks_for_a_person(normalized: str) -> bool:
     return not HANDOFF_WORDS.isdisjoint(words(normalized))
+
+
+def says_already_paid(normalized: str) -> bool:
+    return _ALREADY_PAID.search(normalized) is not None
+
+
+def asks_for_manual_payment(normalized: str) -> bool:
+    """Pide pagar por Yape, Plin o transferencia; "ya yapeé" es un aviso de pago, no un pedido."""
+
+    return not says_already_paid(normalized) and not MANUAL_PAYMENT_WORDS.isdisjoint(
+        words(normalized)
+    )
 
 
 def asks_to_restart(normalized: str) -> bool:

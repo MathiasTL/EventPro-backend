@@ -20,11 +20,14 @@ from app.application.ports.output.payment_evidence_storage_port import (
 from app.application.use_cases.bot import bot_messages as texts
 from app.core.logging import get_logger
 from app.domain.exceptions.messaging_exceptions import MessagingUnavailableError
+from app.domain.exceptions.quote_exceptions import QuoteAlreadyConvertedError
 from app.domain.exceptions.resource_exceptions import ResourceInUseError, ResourceNotFoundError
 from app.domain.exceptions.storage_exceptions import EvidenceValidationError
 
 # Motivo interno de la derivación (``map_reason`` lo traduce a ``HandoffReason``).
 RECEIPT_HANDOFF_REASON = "payment_receipt"
+# Nota para el encargado cuando llega un comprobante de una cotización ya pagada (C7).
+POSSIBLE_DUPLICATE_NOTE = "Posible pago duplicado: comprobante de una cotización ya pagada"
 _PDF_CONTENT_TYPE = "application/pdf"
 
 
@@ -34,6 +37,8 @@ class ReceiptResult:
 
     reply: str
     handoff: bool
+    # Detalle para el resumen de la derivación; ``None`` es el comprobante de siempre.
+    note: str | None = None
 
 
 def has_attachments(message: IncomingClientMessage) -> bool:
@@ -103,6 +108,14 @@ class PaymentReceiptHandler:
         try:
             async with self._unit_of_work() as tx:
                 await tx.register_receipt.execute(quote_id, evidence_path)
+        except QuoteAlreadyConvertedError:
+            # C7: el adelanto ya se pagó (por ejemplo, con el link). No se registra un segundo
+            # adelanto; el encargado ve la captura en la conversación y decide la devolución.
+            log.info("bot_receipt_possible_duplicate", conversation_id=message.conversation_id)
+            await self._discard(evidence_path, message.conversation_id)
+            return ReceiptResult(
+                texts.RECEIPT_POSSIBLE_DUPLICATE, handoff=True, note=POSSIBLE_DUPLICATE_NOTE
+            )
         except ResourceInUseError:
             # Ya hay un adelanto pendiente: no se duplica y el encargado lo ve igual.
             log.info("bot_receipt_advance_exists", conversation_id=message.conversation_id)

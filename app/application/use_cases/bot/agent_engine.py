@@ -1,7 +1,10 @@
 """Motor del agente conversacional: un modelo de lenguaje con herramientas guía la cotización.
 
 El modelo conversa y decide qué hacer; los datos y los efectos salen solo de las herramientas
-(``list_catalog``, ``create_quote``, ``pay_advance``, ``request_handoff``). Cada herramienta con
+(``list_catalog``, ``create_quote``, ``pay_advance``, ``check_payment``, ``request_handoff``).
+``create_quote`` también crea el link de pago de Mercado Pago (spec 10) y lo envía después del
+resumen; ``pay_advance`` es el camino manual (datos de Yape o transferencia) y ``check_payment``
+atiende el "ya pagué". Cada herramienta con
 efectos abre su propia unidad de trabajo: la cotización y su resumen determinista (US-07) se
 confirman juntos, y un error de negocio (spec 08, sección 2.3) revierte solo esa herramienta y
 vuelve al modelo como resultado estructurado para que reaccione. Las llamadas al modelo ocurren
@@ -29,12 +32,14 @@ from app.application.dtos.language_model_dto import (
     LlmRole,
     LlmToolCall,
 )
+from app.application.dtos.payment_link_dto import PaymentCheckStatus
 from app.application.dtos.quote_dto import ClientInput, CreateQuoteInput, QuoteExtraInput
 from app.application.ports.output.bot_unit_of_work_port import BotTransaction, BotUnitOfWork
 from app.application.ports.output.clock_port import IClockPort
 from app.application.ports.output.language_model_port import ILanguageModelPort, LanguageModelError
 from app.application.use_cases.bot import agent_prompt as prompts
 from app.application.use_cases.bot import bot_messages as texts
+from app.application.use_cases.bot import bot_payments as payments
 from app.application.use_cases.bot.agent_session import AgentSession, trim_history
 from app.application.use_cases.bot.bot_handoff import link_created_quote, quote_details
 from app.application.use_cases.bot.bot_session import BotSession, MenuOption
@@ -69,6 +74,8 @@ class AgentHandoff:
 
     reason: str
     reply: str
+    # Detalle para el resumen de la derivación (pagos), o ``None``.
+    note: str | None = None
 
 
 @dataclass(frozen=True)
@@ -208,6 +215,8 @@ class ConversationAgent:
             return await self._create_quote(arguments, session, message)
         if name == prompts.PAY_ADVANCE:
             return await self._pay_advance(session, message)
+        if name == prompts.CHECK_PAYMENT:
+            return await self._check_payment(session, message)
         if name == prompts.REQUEST_HANDOFF:
             return _request_handoff(arguments)
         return _ToolOutcome({"ok": False, "error": "unknown_tool"})
@@ -279,6 +288,24 @@ class ConversationAgent:
                 )
                 await link_created_quote(tx, message.conversation_id, quote, self._clock.utcnow())
                 await _enqueue(tx, message, texts.quote_summary(summary_session, quote))
+                link = await payments.create_link(tx, quote.quote_id)
+                if link.link is not None:
+                    await _enqueue(
+                        tx,
+                        message,
+                        texts.payment_link_message(
+                            advance=quote.advance_amount,
+                            checkout_url=link.link.checkout_url,
+                            expires_at=link.link.expires_at,
+                        ),
+                    )
+                elif link.needs_manager:
+                    manual = await tx.pay_advance.execute(quote.quote_id)
+                    await _enqueue(
+                        tx,
+                        message,
+                        f"{texts.PAYMENT_LINK_UNAVAILABLE}\n\n{texts.payment_instructions(manual)}",
+                    )
         except AvailabilityRejectedError as error:
             return _availability_outcome(error)
         except _BadArguments as error:
@@ -287,20 +314,34 @@ class ConversationAgent:
             return _ToolOutcome({"ok": False, "error": "validation", "message": str(error)})
         session.quote_id = str(quote.quote_id)
         session.quote_details = quote_details(summary_session)
-        session.payment_started = False
-        return _ToolOutcome(
-            {
-                "ok": True,
-                "quote_id": str(quote.quote_id),
-                "services_subtotal": texts.money(quote.services_subtotal),
-                "mobility_amount": texts.money(quote.final_mobility_amount),
-                "total": texts.money(quote.total_amount),
-                "advance": texts.money(quote.advance_amount),
-                "expires_at": texts.format_moment(quote.expires_at),
-                "summary_sent_to_client": True,
-            },
-            changed_state=True,
-        )
+        # Con link (o con los datos manuales enviados por falla) el pago ya está iniciado (C3).
+        session.payment_started = link.created or link.needs_manager
+        session.manual_instructions_sent = link.needs_manager
+        session.payment_checks = 0
+        result: dict[str, Any] = {
+            "ok": True,
+            "quote_id": str(quote.quote_id),
+            "services_subtotal": texts.money(quote.services_subtotal),
+            "mobility_amount": texts.money(quote.final_mobility_amount),
+            "total": texts.money(quote.total_amount),
+            "advance": texts.money(quote.advance_amount),
+            "expires_at": texts.format_moment(quote.expires_at),
+            "summary_sent_to_client": True,
+            "payment_link_sent": link.created,
+        }
+        if link.link is not None:
+            result["payment_link_expires_at"] = texts.format_moment(link.link.expires_at)
+        if link.needs_manager:
+            return _ToolOutcome(
+                result,
+                changed_state=True,
+                handoff=AgentHandoff(
+                    "payment_link_failed",
+                    texts.PAYMENT_LINK_HANDOFF,
+                    note=payments.link_note(link.reason),
+                ),
+            )
+        return _ToolOutcome(result, changed_state=True)
 
     async def _check_catalog(self, tx: BotTransaction, data: "_QuoteData") -> BotSession:
         """Verifica paquete, temática y extras contra el catálogo y arma los datos del resumen."""
@@ -346,7 +387,7 @@ class ConversationAgent:
     ) -> _ToolOutcome:
         if session.quote_id is None:
             return _ToolOutcome({"ok": False, "error": "no_quote"})
-        if session.payment_started:
+        if session.manual_instructions_sent:
             return _ToolOutcome({"ok": True, "status": "PAYMENT_STARTED", "already_started": True})
         try:
             async with self._unit_of_work() as tx:
@@ -367,6 +408,7 @@ class ConversationAgent:
             # que ya no está disponible.
             return _ToolOutcome({"ok": False, "error": "quote_unavailable"})
         session.payment_started = True
+        session.manual_instructions_sent = True
         return _ToolOutcome(
             {
                 "ok": True,
@@ -376,6 +418,59 @@ class ConversationAgent:
                 "instructions_sent_to_client": True,
             },
             changed_state=True,
+        )
+
+    async def _check_payment(
+        self, session: AgentSession, message: IncomingClientMessage
+    ) -> _ToolOutcome:
+        """ "Ya pagué" (4.2): busca el pago en Mercado Pago y envía la respuesta determinista."""
+
+        if session.quote_id is None:
+            return _ToolOutcome({"ok": False, "error": "no_quote"})
+        # La comprobación abre sus propias transacciones; el turno solo aporta el puerto.
+        async with self._unit_of_work() as tx:
+            result = await payments.check(tx, UUID(session.quote_id))
+        if result.status is PaymentCheckStatus.APPROVED:
+            session.payment_checks = 0
+            await self._reply(message, texts.PAYMENT_APPROVED)
+            return _ToolOutcome(
+                {"ok": True, "status": "APPROVED", "message_sent_to_client": True},
+                changed_state=True,
+            )
+        if result.status is PaymentCheckStatus.CONFIRMING:
+            return _ToolOutcome(
+                {"ok": True, "status": "CONFIRMING"},
+                changed_state=True,
+                handoff=AgentHandoff(
+                    "payment_review", texts.PAYMENT_CONFIRMING, note=payments.PAYMENT_REVIEW_NOTE
+                ),
+            )
+        if result.status is PaymentCheckStatus.DUPLICATE:
+            return _ToolOutcome(
+                {"ok": True, "status": "DUPLICATE"},
+                changed_state=True,
+                handoff=AgentHandoff(
+                    "payment_duplicate",
+                    texts.PAYMENT_DUPLICATE_HANDOFF,
+                    note=payments.PAYMENT_DUPLICATE_NOTE,
+                ),
+            )
+        if result.quote_expired:
+            # 4.7: el modelo prepara una cotización nueva; la vencida no se reabre.
+            return _ToolOutcome({"ok": False, "error": "quote_expired"})
+        session.payment_checks += 1
+        if session.payment_checks >= payments.MAX_PAYMENT_CHECKS:
+            return _ToolOutcome(
+                {"ok": False, "error": "payment_not_found"},
+                handoff=AgentHandoff(
+                    "payment_not_found",
+                    texts.PAYMENT_NOT_FOUND_HANDOFF,
+                    note=payments.PAYMENT_NOT_FOUND_NOTE,
+                ),
+            )
+        await self._reply(message, texts.PAYMENT_NOT_REFLECTED)
+        return _ToolOutcome(
+            {"ok": False, "error": "payment_not_found", "message_sent_to_client": True}
         )
 
     # --- Envío ------------------------------------------------------------------------------
