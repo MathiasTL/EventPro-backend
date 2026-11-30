@@ -2,7 +2,8 @@
 
 Proceso aparte (servicio ``worker`` de Docker Compose). No contiene lógica de negocio: cada
 tarea invoca un caso de uso. Despacha la cola ``outbox_messages``, procesa los eventos que
-entrega el webhook del gateway y los pagos que notifica Mercado Pago.
+entrega el webhook del gateway y los pagos que notifica Mercado Pago, y consulta cada intervalo
+los pagos de los links vigentes por si se perdió una notificación.
 """
 
 import asyncio
@@ -27,6 +28,9 @@ from app.infrastructure.adapters.secondary.queue.arq_payment_notification_queue 
 from app.infrastructure.di.containers import (
     get_dispatch_due_messages_use_case,
     get_expire_due_quotes_use_case,
+    get_payment_notifier,
+    get_poll_lock,
+    get_poll_mercado_pago_payments_use_case,
     get_process_gateway_event_use_case,
     get_process_mercado_pago_payment_use_case,
     shutdown_infrastructure,
@@ -41,13 +45,21 @@ CYCLE_TIMEOUT_SECONDS = 55
 # Eventos del gateway: cinco intentos con espera 5, 10, 20 y 40 s (unos 75 s en total) bastan para
 # que un aviso que llegó antes de confirmarse SENT encuentre su mensaje; después se da por perdido.
 GATEWAY_EVENT_MAX_TRIES = 5
-GATEWAY_EVENT_TIMEOUT_SECONDS = 30
+# Un turno del bot con Mercado Pago: hasta 20 s de modelo (TURN_BUDGET_SECONDS), más la herramienta
+# que quede en curso (por ejemplo "ya pagué": buscar, consultar y vencer links, 6 s cada llamada
+# a Mercado Pago) y la base de datos con el contrato. 60 s lo cubren con margen; el cerrojo del
+# turno del bot dura lo mismo (LOCK_TTL_SECONDS).
+GATEWAY_EVENT_TIMEOUT_SECONDS = 60
 GATEWAY_EVENT_RETRY_BASE_SECONDS = 5
 # Pagos de Mercado Pago: si la API no responde, cuatro reintentos con espera 10, 20, 40 y 80 s.
 # Después el trabajo termina; la consulta periódica (fase 6) es el respaldo.
 MERCADO_PAGO_PAYMENT_MAX_TRIES = 5
 MERCADO_PAGO_PAYMENT_TIMEOUT_SECONDS = 60
 MERCADO_PAGO_PAYMENT_RETRY_BASE_SECONDS = 10
+# Consulta periódica: un ciclo lento no debe solaparse con el siguiente ni en este worker (cerrojo
+# del contexto) ni en otro (cerrojo de Redis). El tope deja terminar un lote con Mercado Pago lento.
+POLL_TIMEOUT_SECONDS = 300
+POLL_LOCK_KEY = "eventpro:mercadopago:poll"
 
 
 async def startup(ctx: dict[str, Any]) -> None:
@@ -57,6 +69,10 @@ async def startup(ctx: dict[str, Any]) -> None:
     ctx["dispatch_due_messages"] = get_dispatch_due_messages_use_case()
     ctx["process_gateway_event"] = get_process_gateway_event_use_case()
     ctx["process_mercado_pago_payment"] = get_process_mercado_pago_payment_use_case()
+    ctx["payment_notifier"] = get_payment_notifier()
+    ctx["poll_lock"] = asyncio.Lock()
+    ctx["poll_shared_lock"] = get_poll_lock()
+    ctx["poll_mercado_pago_payments"] = get_poll_mercado_pago_payments_use_case()
     if not settings.chatwoot_enabled:
         get_logger("worker").warning(
             "worker_using_fake_messaging",
@@ -127,6 +143,8 @@ async def process_mercado_pago_payment(ctx: dict[str, Any], mp_payment_id: str) 
 
     job_try = int(ctx.get("job_try", 1))
     outcome = await ctx["process_mercado_pago_payment"].execute(mp_payment_id)
+    # Solo avisa si este procesamiento registró el pago (no en ALREADY_PROCESSED): sin duplicados.
+    await ctx["payment_notifier"].notify_outcome(outcome)
     if outcome.retryable:
         if job_try >= MERCADO_PAGO_PAYMENT_MAX_TRIES:
             get_logger("worker").error(
@@ -137,6 +155,36 @@ async def process_mercado_pago_payment(ctx: dict[str, Any], mp_payment_id: str) 
         else:
             raise Retry(defer=MERCADO_PAGO_PAYMENT_RETRY_BASE_SECONDS << (job_try - 1))
     return str(outcome.status.value)
+
+
+async def poll_mercado_pago_payments(ctx: dict[str, Any]) -> dict[str, int] | None:
+    """Un ciclo de ``PollMercadoPagoPayments``; sin credenciales no consulta nada."""
+
+    lock: asyncio.Lock = ctx["poll_lock"]
+    if lock.locked():
+        get_logger("worker").warning("mercado_pago_poll_skipped_overlap")
+        return None
+    async with lock:
+        shared = ctx.get("poll_shared_lock")
+        if shared is not None and not await shared.acquire(
+            POLL_LOCK_KEY, ttl_seconds=POLL_TIMEOUT_SECONDS, wait_seconds=0
+        ):
+            get_logger("worker").info("mercado_pago_poll_skipped_other_worker")
+            return None
+        try:
+            summary = await ctx["poll_mercado_pago_payments"].execute()
+        finally:
+            if shared is not None:
+                await shared.release(POLL_LOCK_KEY)
+    return dataclasses.asdict(summary)
+
+
+def poll_schedule(interval_seconds: int) -> dict[str, set[int] | int]:
+    """Segundos de cada minuto (intervalo menor a 60) o minutos de cada hora del cron."""
+
+    if interval_seconds < 60:
+        return {"second": set(range(0, 60, interval_seconds))}
+    return {"second": 0, "minute": set(range(0, 60, interval_seconds // 60))}
 
 
 async def expire_due_quotes(ctx: dict[str, Any]) -> int:
@@ -186,6 +234,14 @@ class WorkerSettings:
             unique=True,
             timeout=CYCLE_TIMEOUT_SECONDS,
             max_tries=1,
+        ),
+        cron(
+            poll_mercado_pago_payments,
+            name="poll_mercado_pago_payments",
+            unique=True,
+            timeout=POLL_TIMEOUT_SECONDS,
+            max_tries=1,
+            **poll_schedule(get_settings().mercadopago_poll_interval_seconds),  # type: ignore[arg-type]
         ),
     ]
     on_startup = startup

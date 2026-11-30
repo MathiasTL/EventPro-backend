@@ -78,8 +78,9 @@ from app.domain.value_objects.outbox import MessageType
 
 # Respuestas seguidas sin entender antes de pasar la conversación a un encargado.
 MAX_MISSES = 2
-# Un turno es corto: el cerrojo evita que dos mensajes seguidos del mismo cliente se pisen.
-LOCK_TTL_SECONDS = 30
+# El cerrojo evita que dos mensajes seguidos del mismo cliente se pisen. Dura lo mismo que el
+# trabajo del worker (GATEWAY_EVENT_TIMEOUT_SECONDS): un turno con Mercado Pago no lo supera.
+LOCK_TTL_SECONDS = 60
 LOCK_WAIT_SECONDS = 10.0
 DISTRICTS = ("Lima", "Callao")
 _MIN_ADDRESS_LENGTH = 5
@@ -725,10 +726,13 @@ class HandleIncomingMessage:
 
         session = turn.session
         result = await payments.check(turn.tx, UUID(_text(session.quote_id)))
-        if result.status is PaymentCheckStatus.APPROVED:
+        if result.status in (PaymentCheckStatus.APPROVED, PaymentCheckStatus.ALREADY_APPROVED):
             session.payment_checks = 0
             session.options = []
             session.step = BotStep.PAYMENT_APPROVED
+            if result.status is PaymentCheckStatus.ALREADY_APPROVED:
+                # El aviso "Pago aprobado" ya salió por el webhook o el cron: no se repite.
+                return texts.PAYMENT_APPROVED_FOLLOW_UP
             return texts.PAYMENT_APPROVED
         if result.status is PaymentCheckStatus.CONFIRMING:
             turn.handoff = _PendingHandoff(

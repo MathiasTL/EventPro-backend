@@ -5,6 +5,7 @@ de excepción y los logs llevan solo la operación, el código de estado y el ti
 el token, los cuerpos de petición o respuesta, ni URLs con parámetros de consulta.
 """
 
+import asyncio
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -47,11 +48,22 @@ def build_mercado_pago_http_client(
 class MercadoPagoClient:
     """Envía peticiones a Mercado Pago y traduce los fallos a errores de dominio."""
 
-    def __init__(self, http: httpx.AsyncClient, *, access_token: str) -> None:
+    def __init__(
+        self,
+        http: httpx.AsyncClient,
+        *,
+        access_token: str,
+        total_timeout_seconds: float | None = None,
+    ) -> None:
         if not access_token.strip():
             raise ValueError("Mercado Pago requiere un token de acceso")
+        if total_timeout_seconds is not None and total_timeout_seconds <= 0:
+            raise ValueError("total_timeout_seconds debe ser mayor que cero")
         self._http = http
         self._access_token = access_token
+        # httpx acota cada fase (conectar, escribir, leer) por separado; este tope acota la
+        # llamada completa para que el presupuesto de un turno del bot sea predecible.
+        self._total_timeout = total_timeout_seconds
 
     async def request(
         self,
@@ -71,10 +83,11 @@ class MercadoPagoClient:
         if idempotency_key is not None:
             headers[IDEMPOTENCY_HEADER] = idempotency_key
         try:
-            response = await self._http.request(
-                method, path, headers=headers, params=params, json=json
-            )
-        except httpx.TimeoutException as exc:
+            async with asyncio.timeout(self._total_timeout):
+                response = await self._http.request(
+                    method, path, headers=headers, params=params, json=json
+                )
+        except (httpx.TimeoutException, TimeoutError) as exc:
             log.warning(
                 "mercado_pago_request_failed", operation=operation, error_type=type(exc).__name__
             )

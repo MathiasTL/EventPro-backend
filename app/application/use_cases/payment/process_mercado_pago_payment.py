@@ -22,11 +22,10 @@ error para que el encargado lo reintente. El aviso al cliente y al encargado se 
 fases 5 y 7 a partir del ``ProcessOutcome``.
 """
 
-from dataclasses import dataclass
-from enum import StrEnum
 from uuid import UUID
 
 from app.application.dtos.payment_gateway_dto import GatewayPayment
+from app.application.dtos.payment_process_dto import ProcessOutcome, ProcessStatus
 from app.application.ports.output.clock_port import IClockPort
 from app.application.ports.output.mercado_pago_unit_of_work_port import (
     MercadoPagoTransaction,
@@ -47,39 +46,6 @@ from app.domain.exceptions.payment_gateway_exceptions import (
 from app.domain.value_objects.money import Money
 
 AUDIT_ACTION = "MP_PAYMENT_VERIFIED"
-
-
-class ProcessStatus(StrEnum):
-    VERIFIED = "VERIFIED"
-    MANUAL_REVIEW = "MANUAL_REVIEW"
-    DUPLICATE = "DUPLICATE"
-    ALREADY_PROCESSED = "ALREADY_PROCESSED"
-    NOT_APPROVED = "NOT_APPROVED"
-    NOT_FOUND = "NOT_FOUND"
-    UNKNOWN_REFERENCE = "UNKNOWN_REFERENCE"
-    GATEWAY_DISABLED = "GATEWAY_DISABLED"
-    GATEWAY_UNAVAILABLE = "GATEWAY_UNAVAILABLE"
-
-
-@dataclass(frozen=True)
-class ProcessOutcome:
-    """Qué pasó con el pago, para que cada entrada sepa qué responder."""
-
-    status: ProcessStatus
-    mp_payment_id: str
-    quote_id: UUID | None = None
-    payment_id: UUID | None = None
-    payment_status: PaymentValidationStatus | None = None
-    event_id: UUID | None = None
-    review_reason: ManualReviewReason | None = None
-    contract_issued: bool = False
-    voided_quote_ids: tuple[UUID, ...] = ()
-
-    @property
-    def retryable(self) -> bool:
-        """Mercado Pago no respondió: el webhook debe pedir reintento (5xx)."""
-
-        return self.status is ProcessStatus.GATEWAY_UNAVAILABLE
 
 
 class ProcessMercadoPagoPayment:
@@ -273,3 +239,6 @@ def _quote_id(reference: str | None) -> UUID | None:
         return UUID(reference)
     except ValueError:
         return None
+
+
+__all__ = ["ProcessMercadoPagoPayment", "ProcessOutcome", "ProcessStatus"]

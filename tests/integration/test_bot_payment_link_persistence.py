@@ -140,7 +140,7 @@ async def test_already_paid_finds_and_processes_the_payment(scenario: Any) -> No
     again = await check.execute(quote_id)
 
     assert result.status is PaymentCheckStatus.APPROVED
-    assert again.status is PaymentCheckStatus.APPROVED
+    assert again.status is PaymentCheckStatus.ALREADY_APPROVED
     assert await _scalar(scenario, "SELECT status FROM quotes WHERE id=:q", q=quote_id) == (
         "CONVERTED"
     )

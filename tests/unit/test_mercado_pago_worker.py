@@ -58,6 +58,14 @@ class _UseCase:
         return ProcessOutcome(self.status, mp_payment_id)
 
 
+class _Notifier:
+    def __init__(self) -> None:
+        self.outcomes: list[ProcessOutcome] = []
+
+    async def notify_outcome(self, outcome: ProcessOutcome) -> None:
+        self.outcomes.append(outcome)
+
+
 def test_the_job_is_registered_with_bounded_tries_and_no_kept_result(worker: ModuleType) -> None:
     (job,) = [
         job
@@ -69,8 +77,7 @@ def test_the_job_is_registered_with_bounded_tries_and_no_kept_result(worker: Mod
     assert job.max_tries == worker.MERCADO_PAGO_PAYMENT_MAX_TRIES == 5
     assert job.keep_result_s == 0
     assert job.timeout_s == 60
-    # La consulta periódica llega en la fase 6: no hay cron de Mercado Pago todavía.
-    assert "poll_mercado_pago_payments" not in {c.name for c in worker.WorkerSettings.cron_jobs}
+    assert "poll_mercado_pago_payments" in {c.name for c in worker.WorkerSettings.cron_jobs}
 
 
 async def test_startup_wires_the_use_case(worker: ModuleType) -> None:
@@ -94,7 +101,8 @@ async def test_startup_wires_the_use_case(worker: ModuleType) -> None:
 async def test_definitive_outcomes_end_the_job(worker: ModuleType, status: ProcessStatus) -> None:
     use_case = _UseCase(status)
     result = await worker.process_mercado_pago_payment(
-        {"process_mercado_pago_payment": use_case, "job_try": 1}, "123"
+        {"process_mercado_pago_payment": use_case, "payment_notifier": _Notifier(), "job_try": 1},
+        "123",
     )
     assert result == status.value and use_case.calls == ["123"]
 
@@ -105,6 +113,7 @@ async def test_mercado_pago_down_retries_with_backoff(
 ) -> None:
     ctx = {
         "process_mercado_pago_payment": _UseCase(ProcessStatus.GATEWAY_UNAVAILABLE),
+        "payment_notifier": _Notifier(),
         "job_try": job_try,
     }
     with pytest.raises(Retry) as raised:
@@ -115,6 +124,7 @@ async def test_mercado_pago_down_retries_with_backoff(
 async def test_the_last_attempt_gives_up_and_logs(worker: ModuleType) -> None:
     ctx = {
         "process_mercado_pago_payment": _UseCase(ProcessStatus.GATEWAY_UNAVAILABLE),
+        "payment_notifier": _Notifier(),
         "job_try": 5,
     }
     with capture_logs() as logs:

@@ -41,6 +41,9 @@ class PaymentCheckStatus(StrEnum):
     """Qué responder cuando el cliente dice que ya pagó."""
 
     APPROVED = "APPROVED"
+    # Ya estaba aprobado (por el webhook, el cron o un "ya pagué" anterior): el cliente ya
+    # recibió "Pago aprobado" y no se le repite.
+    ALREADY_APPROVED = "ALREADY_APPROVED"
     # El pago llegó pero queda en revisión manual (sobrecupo, conflicto o discrepancia).
     CONFIRMING = "CONFIRMING"
     DUPLICATE = "DUPLICATE"
@@ -59,6 +62,7 @@ class PaymentCheckResult:
     def found(self) -> bool:
         return self.status in (
             PaymentCheckStatus.APPROVED,
+            PaymentCheckStatus.ALREADY_APPROVED,
             PaymentCheckStatus.CONFIRMING,
             PaymentCheckStatus.DUPLICATE,
         )

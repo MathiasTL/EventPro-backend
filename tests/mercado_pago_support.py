@@ -140,6 +140,19 @@ class _Links:
     ) -> PaymentLink | None:
         return self._state.links.get(quote_id)
 
+    async def list_pollable(
+        self, *, now: datetime, grace: timedelta, limit: int
+    ) -> Sequence[PaymentLink]:
+        open_statuses = (QuoteStatus.PAYMENT_STARTED, QuoteStatus.EXPIRED)
+        found = [
+            link
+            for link in self._state.links.values()
+            if link.status is PaymentLinkStatus.ACTIVE
+            and link.expires_at > now - grace
+            and self._state.quotes[link.quote_id].status in open_statuses
+        ]
+        return sorted(found, key=lambda link: link.expires_at)[:limit]
+
     async def list_active_for_event_dates(
         self, event_dates: Iterable[date], *, now: datetime, exclude_quote_id: UUID | None = None
     ) -> Sequence[PaymentLink]:

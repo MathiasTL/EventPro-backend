@@ -81,6 +81,10 @@ PAYMENT_LINK_VOIDED = (
     'confirmó antes. Escribe "menú" para elegir otra fecha o "asesor" para hablar con un '
     "encargado."
 )
+PAYMENT_LINK_VOIDED_OPTIONS = (
+    "😔 Lo sentimos: el horario de tu evento ya no está disponible porque otra reserva se "
+    "confirmó antes. ¿Cómo quieres seguir?"
+)
 RECEIPT_POSSIBLE_DUPLICATE = (
     "🧾 Recibimos tu comprobante. Tu adelanto ya figura pagado, así que un encargado lo revisará "
     "contigo para evitar un cobro doble."

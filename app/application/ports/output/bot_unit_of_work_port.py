@@ -18,6 +18,7 @@ from app.application.ports.input.payment_receipt_port import IRegisterPaymentRec
 from app.application.ports.input.quote_create_port import ICreateQuotePort
 from app.application.ports.input.quote_lifecycle_port import IPayAdvancePort
 from app.application.ports.output.catalog_read_port import ICatalogReadPort
+from app.application.ports.output.client_repository_port import IClientRepositoryPort
 from app.application.ports.output.conversation_link_repository_port import (
     IConversationLinkRepositoryPort,
 )
@@ -40,6 +41,8 @@ class BotTransaction:
     create_payment_link: ICreatePaymentLinkPort | None = None
     # "Ya pagué": consulta y procesa en transacciones propias, no en la del turno.
     check_payment: ICheckPaymentPort | None = None
+    # Teléfono del cliente para responderle fuera de su turno (pago por webhook o cron).
+    clients: IClientRepositoryPort | None = None
 
 
 # Abre la unidad de trabajo: confirma al salir sin error y revierte si el bloque falla.

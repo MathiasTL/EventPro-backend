@@ -2,6 +2,7 @@
 
 from datetime import timedelta
 from decimal import Decimal
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -10,6 +11,9 @@ from app.application.dtos.payment_link_dto import PaymentCheckResult, PaymentChe
 from app.application.use_cases.payment.check_mercado_pago_payment import CheckMercadoPagoPayment
 from app.application.use_cases.payment.process_mercado_pago_payment import (
     ProcessMercadoPagoPayment,
+)
+from app.application.use_cases.payment.void_conflicting_payment_links import (
+    VoidConflictingPaymentLinks,
 )
 from app.domain.entities.quote import Quote, QuoteStatus
 from app.domain.exceptions.payment_gateway_exceptions import (
@@ -61,11 +65,14 @@ async def test_an_approved_payment_is_processed_and_approved() -> None:
     assert gateway.calls[0] == "search_payments"
 
 
-async def test_asking_again_reports_the_already_processed_payment_as_approved() -> None:
+async def test_asking_again_reports_that_it_was_already_approved() -> None:
+    """El aviso "Pago aprobado" ya salió: la segunda vez el bot no lo repite."""
+
     check, _, gateway, quote = _setup()
     _pay(gateway, quote)
     await check.execute(quote.id)
-    assert (await check.execute(quote.id)).status is PaymentCheckStatus.APPROVED
+    again = await check.execute(quote.id)
+    assert again.status is PaymentCheckStatus.ALREADY_APPROVED and again.found
 
 
 async def test_without_payments_it_is_not_found_and_the_quote_still_open() -> None:
@@ -173,3 +180,23 @@ async def test_wrong_amount_is_confirming_not_approved() -> None:
     check, _, gateway, quote = _setup()
     _pay(gateway, quote, amount=Decimal("1.00"))
     assert (await check.execute(quote.id)).status is PaymentCheckStatus.CONFIRMING
+
+
+async def test_links_voided_by_this_payment_are_notified() -> None:
+    uow = InMemoryMercadoPagoUnitOfWork()
+    quote = uow.add_quote(make_quote())
+    uow.state.links[quote.id] = make_link(quote)
+    rival = uow.add_quote(make_quote(event_date=quote.event_date, event_time=quote.event_time))
+    uow.state.links[rival.id] = make_link(rival)
+    uow.state.availability[rival.id] = AvailabilityStatus.CONFLICT
+    gateway, clock = FakePaymentGatewayAdapter(), FixedClock()
+    process = ProcessMercadoPagoPayment(
+        gateway, uow, clock, VoidConflictingPaymentLinks(uow, gateway, clock)
+    )
+    notifier = AsyncMock()
+    check = CheckMercadoPagoPayment(gateway, process, uow, clock, notifier=notifier)
+    _pay(gateway, quote)
+
+    assert (await check.execute(quote.id)).status is PaymentCheckStatus.APPROVED
+    notifier.notify_voided_links.assert_awaited_once_with((rival.id,))
+    notifier.notify_outcome.assert_not_awaited()

@@ -72,6 +72,7 @@ from app.application.ports.output.payment_gateway_port import IPaymentGatewayPor
 from app.application.ports.output.payment_notification_queue_port import (
     IPaymentNotificationQueuePort,
 )
+from app.application.ports.output.payment_notifier_port import IPaymentNotifierPort
 from app.application.ports.output.payment_repository_port import IPaymentRepositoryPort
 from app.application.ports.output.pre_show_payment_verification_port import (
     IPreShowPaymentVerificationPort,
@@ -90,6 +91,7 @@ from app.application.use_cases.auth.refresh import RefreshUseCase
 from app.application.use_cases.bot.agent_engine import ConversationAgent
 from app.application.use_cases.bot.bot_handoff import BotHandoffRecorder
 from app.application.use_cases.bot.handle_incoming_message import HandleIncomingMessage
+from app.application.use_cases.bot.payment_notifications import BotPaymentNotifier
 from app.application.use_cases.bot.payment_receipt import PaymentReceiptHandler
 from app.application.use_cases.catalog.manage_catalog import ManageCatalogUseCase
 from app.application.use_cases.clients.find_clients import FindClientsUseCase
@@ -146,6 +148,9 @@ from app.application.use_cases.payment.create_payment_link import CreatePaymentL
 from app.application.use_cases.payment.get_payment import GetPaymentUseCase
 from app.application.use_cases.payment.get_payment_evidence import GetPaymentEvidenceUseCase
 from app.application.use_cases.payment.list_payments import ListPaymentsUseCase
+from app.application.use_cases.payment.poll_mercado_pago_payments import (
+    PollMercadoPagoPayments,
+)
 from app.application.use_cases.payment.process_mercado_pago_payment import (
     ProcessMercadoPagoPayment,
 )
@@ -546,6 +551,7 @@ def get_payment_gateway_port() -> IPaymentGatewayPort | None:
     client = MercadoPagoClient(
         get_mercado_pago_http_client(),
         access_token=settings.mercadopago_access_token.get_secret_value(),
+        total_timeout_seconds=settings.mercadopago_timeout_seconds,
     )
     return MercadoPagoPaymentGatewayAdapter(
         client,
@@ -614,6 +620,39 @@ def get_check_mercado_pago_payment_use_case() -> CheckMercadoPagoPayment:
         get_process_mercado_pago_payment_use_case(),
         get_mercado_pago_unit_of_work(),
         get_clock_port(),
+        notifier=get_payment_notifier(),
+    )
+
+
+@lru_cache
+def get_payment_notifier() -> IPaymentNotifierPort:
+    """Respuesta al cliente cuando su pago llega por el webhook o la consulta periódica."""
+
+    return BotPaymentNotifier(
+        unit_of_work=get_bot_unit_of_work(),
+        sessions=get_conversation_session_port(),
+        messaging=get_messaging_port(),
+        handoffs=get_bot_handoff_recorder(),
+        lock=get_bot_lock(),
+    )
+
+
+@lru_cache
+def get_poll_lock() -> ICacheLockPort:
+    """Cerrojo de Redis para que dos workers no consulten Mercado Pago a la vez."""
+
+    return RedisLockAdapter(get_redis_client())
+
+
+@lru_cache
+def get_poll_mercado_pago_payments_use_case() -> PollMercadoPagoPayments:
+    return PollMercadoPagoPayments(
+        get_payment_gateway_port(),
+        get_mercado_pago_unit_of_work(),
+        get_process_mercado_pago_payment_use_case(),
+        get_clock_port(),
+        grace=timedelta(minutes=get_settings().mercadopago_expiry_grace_minutes),
+        notifier=get_payment_notifier(),
     )
 
 
@@ -1140,6 +1179,10 @@ def clear_application_caches() -> None:
     get_void_conflicting_payment_links_use_case.cache_clear()
     get_process_mercado_pago_payment_use_case.cache_clear()
     get_check_mercado_pago_payment_use_case.cache_clear()
+    get_payment_notifier.cache_clear()
+    get_poll_lock.cache_clear()
+    get_poll_mercado_pago_payments_use_case.cache_clear()
+    get_bot_handoff_recorder.cache_clear()
     get_gateway_event_port.cache_clear()
     get_process_gateway_event_use_case.cache_clear()
     get_inbox_lookup.cache_clear()
@@ -1370,7 +1413,11 @@ def get_list_quotes_use_case(
 
 
 def get_expire_due_quotes_use_case(session: AsyncSession) -> IExpireDueQuotesPort:
-    return ExpireDueQuotesUseCase(get_quote_repository(session), get_clock_port())
+    return ExpireDueQuotesUseCase(
+        get_quote_repository(session),
+        get_clock_port(),
+        link_grace=timedelta(minutes=get_settings().mercadopago_expiry_grace_minutes),
+    )
 
 
 # --- E1 contrato: cotizacion (Christian) ---
@@ -1467,6 +1514,7 @@ def build_bot_transaction(session: AsyncSession) -> BotTransaction:
         ),
         create_payment_link=build_bot_payment_link(session),
         check_payment=get_check_mercado_pago_payment_use_case(),
+        clients=sqlalchemy_client_repository.SqlAlchemyClientRepository(session),
     )
 
 
@@ -1516,11 +1564,16 @@ def get_handle_incoming_message_use_case() -> HandleIncomingMessage:
             messaging=get_messaging_port(),
             storage=get_evidence_storage(),
         ),
-        handoffs=BotHandoffRecorder(
-            links=SqlAlchemyConversationLinkUnitOfWork(get_sessionmaker()),
-            lookup=get_inbox_lookup(),
-            messaging=get_messaging_port(),
-            publisher=get_conversation_event_publisher(),
-            clock=get_clock_port(),
-        ),
+        handoffs=get_bot_handoff_recorder(),
+    )
+
+
+@lru_cache
+def get_bot_handoff_recorder() -> BotHandoffRecorder:
+    return BotHandoffRecorder(
+        links=SqlAlchemyConversationLinkUnitOfWork(get_sessionmaker()),
+        lookup=get_inbox_lookup(),
+        messaging=get_messaging_port(),
+        publisher=get_conversation_event_publisher(),
+        clock=get_clock_port(),
     )

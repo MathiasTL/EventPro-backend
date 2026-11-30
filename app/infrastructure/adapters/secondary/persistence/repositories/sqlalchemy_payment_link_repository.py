@@ -1,7 +1,7 @@
 """Repositorio de links de pago con SQLAlchemy; la transacción es del llamador."""
 
 from collections.abc import Iterable, Sequence
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from uuid import UUID
 
 from sqlalchemy import select
@@ -45,6 +45,22 @@ class SqlAlchemyPaymentLinkRepository:
             query = query.with_for_update()
         row = await self._session.scalar(query.execution_options(populate_existing=True))
         return payment_link_to_domain(row) if row is not None else None
+
+    async def list_pollable(
+        self, *, now: datetime, grace: timedelta, limit: int
+    ) -> Sequence[PaymentLink]:
+        rows = await self._session.scalars(
+            select(PaymentLinkModel)
+            .join(QuoteModel, QuoteModel.id == PaymentLinkModel.quote_id)
+            .where(
+                PaymentLinkModel.status == PaymentLinkStatus.ACTIVE.value,
+                PaymentLinkModel.expires_at > now - grace,
+                QuoteModel.status.in_(["PAYMENT_STARTED", "EXPIRED"]),
+            )
+            .order_by(PaymentLinkModel.expires_at, PaymentLinkModel.id)
+            .limit(limit)
+        )
+        return tuple(payment_link_to_domain(row) for row in rows)
 
     async def list_active_for_event_dates(
         self, event_dates: Iterable[date], *, now: datetime, exclude_quote_id: UUID | None = None

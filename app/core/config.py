@@ -111,8 +111,10 @@ class Settings(BaseSettings):
     # Página a la que vuelve el cliente tras pagar; vacía, Checkout Pro no redirige.
     mercadopago_back_url: str = ""
     mercadopago_api_base_url: str = "https://api.mercadopago.com"
-    mercadopago_timeout_seconds: float = Field(default=10.0, gt=0)
-    mercadopago_connect_timeout_seconds: float = Field(default=3.0, gt=0)
+    # Tope total de cada llamada (conexión incluida). Un turno del bot puede hacer varias
+    # llamadas y debe caber en el trabajo del worker (ver GATEWAY_EVENT_TIMEOUT_SECONDS).
+    mercadopago_timeout_seconds: float = Field(default=6.0, gt=0)
+    mercadopago_connect_timeout_seconds: float = Field(default=2.0, gt=0)
     # Consulta periódica de pagos de links vigentes (4.2) y margen de vencimiento (4.8).
     mercadopago_poll_interval_seconds: int = Field(default=60, gt=0)
     mercadopago_expiry_grace_minutes: int = Field(default=5, gt=0)
@@ -209,6 +211,25 @@ class Settings(BaseSettings):
         return self.openai_api_key is not None and bool(
             self.openai_api_key.get_secret_value().strip()
         )
+
+    @field_validator("mercadopago_poll_interval_seconds", mode="after")
+    @classmethod
+    def _mercadopago_poll_interval(cls, value: int) -> int:
+        # El cron de arq se programa por segundos de cada minuto o por minutos de cada hora.
+        if (value < 60 and 60 % value == 0) or (value % 60 == 0 and 3600 % value == 0):
+            return value
+        raise ValueError(
+            "MERCADOPAGO_POLL_INTERVAL_SECONDS debe dividir 60 (5, 10, 15, 20, 30) o ser un "
+            "múltiplo de 60 que divida una hora (60, 120, 300, ...)"
+        )
+
+    @model_validator(mode="after")
+    def _mercadopago_connect_fits_the_total(self) -> Self:
+        if self.mercadopago_connect_timeout_seconds > self.mercadopago_timeout_seconds:
+            raise ValueError(
+                "MERCADOPAGO_CONNECT_TIMEOUT_SECONDS no puede superar MERCADOPAGO_TIMEOUT_SECONDS"
+            )
+        return self
 
     @property
     def mercadopago_configured(self) -> bool:

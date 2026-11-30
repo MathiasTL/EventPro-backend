@@ -53,8 +53,8 @@ def test_defaults_leave_mercado_pago_unconfigured() -> None:
     assert settings.mercadopago_enabled is True
     assert settings.mercadopago_configured is False
     assert settings.mercadopago_api_base_url == "https://api.mercadopago.com"
-    assert settings.mercadopago_timeout_seconds == 10
-    assert settings.mercadopago_connect_timeout_seconds == 3
+    assert settings.mercadopago_timeout_seconds == 6
+    assert settings.mercadopago_connect_timeout_seconds == 2
     assert settings.mercadopago_poll_interval_seconds == 60
     assert settings.mercadopago_expiry_grace_minutes == 5
     assert settings.mercadopago_min_link_minutes == 60
@@ -80,7 +80,7 @@ def test_the_feature_flag_disables_it_even_with_a_token() -> None:
 
 def test_the_grace_must_cover_a_poll_interval() -> None:
     with pytest.raises(ValidationError, match="MERCADOPAGO_EXPIRY_GRACE_MINUTES"):
-        _settings(mercadopago_poll_interval_seconds=301, mercadopago_expiry_grace_minutes=5)
+        _settings(mercadopago_poll_interval_seconds=600, mercadopago_expiry_grace_minutes=5)
     settings = _settings(mercadopago_poll_interval_seconds=300, mercadopago_expiry_grace_minutes=5)
     assert settings.mercadopago_poll_interval_seconds == 300
 

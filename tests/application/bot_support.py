@@ -42,8 +42,10 @@ from app.application.use_cases.bot.bot_handoff import BotHandoffRecorder
 from app.application.use_cases.bot.handle_incoming_message import HandleIncomingMessage
 from app.application.use_cases.bot.payment_receipt import PaymentReceiptHandler
 from app.application.use_cases.messaging.enqueue_message import EnqueueMessage
+from app.domain.entities.client import Client
 from app.domain.entities.payment_link import PaymentLink
 from app.domain.entities.quote import QuoteStatus
+from app.domain.exceptions.quote_exceptions import ClientNotFoundError
 from app.domain.exceptions.resource_exceptions import ResourceNotFoundError
 from app.domain.exceptions.storage_exceptions import EvidenceValidationError
 from app.domain.value_objects.phone_number import PhoneNumber
@@ -249,6 +251,20 @@ class FakeCheckPayment:
         return PaymentCheckResult(PaymentCheckStatus.NOT_FOUND)
 
 
+class FakeClients:
+    """Repositorio de clientes mínimo: el notificador de pagos solo lee el teléfono."""
+
+    def __init__(self, store: FakeQuoteStore) -> None:
+        self.store = store
+
+    async def get_by_id(self, client_id: UUID) -> Client | None:
+        try:
+            stored = self.store.get_client(client_id)
+        except ClientNotFoundError:
+            return None
+        return Client(id=stored.id, phone=PhoneNumber(stored.phone), full_name=stored.full_name)
+
+
 class FakeRegisterReceipt:
     """Registro del adelanto del bot: guarda las llamadas y puede fallar a pedido."""
 
@@ -329,6 +345,7 @@ class BotHarness:
         self.pay_advance = FakePayAdvance(self.quotes, clock=quote_clock)
         self.payment_link = FakeCreatePaymentLink(self.quotes) if payments else None
         self.payment_check = FakeCheckPayment() if payments else None
+        self.clients = FakeClients(self.quotes)
         self.catalog = catalog or FakeCatalog()
         self.sessions = InMemoryConversationSessionAdapter()
         self.messaging = RecordingMessaging()
@@ -384,6 +401,7 @@ class BotHarness:
                 conversation_links=links,
                 create_payment_link=self.payment_link,
                 check_payment=self.payment_check,
+                clients=self.clients,  # type: ignore[arg-type]
             )
 
     @property

@@ -193,7 +193,8 @@ TOOLS: tuple[LlmToolSpec, ...] = (
         description=(
             "Check whether the client already paid the advance with the Mercado Pago link. "
             "Searches the payment and sends the answer to the client automatically. Returns "
-            "status APPROVED, or an error (payment_not_found, quote_expired, no_quote)."
+            "status APPROVED or ALREADY_APPROVED, or an error (payment_not_found, "
+            "quote_expired, no_quote)."
         ),
         parameters=_object({}, []),
     ),

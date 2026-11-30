@@ -13,6 +13,7 @@ from app.application.dtos.payment_link_dto import PaymentCheckResult, PaymentChe
 from app.application.ports.output.clock_port import IClockPort
 from app.application.ports.output.mercado_pago_unit_of_work_port import MercadoPagoUnitOfWork
 from app.application.ports.output.payment_gateway_port import IPaymentGatewayPort
+from app.application.ports.output.payment_notifier_port import IPaymentNotifierPort
 from app.application.use_cases.payment.process_mercado_pago_payment import (
     ProcessMercadoPagoPayment,
     ProcessOutcome,
@@ -29,6 +30,7 @@ from app.domain.exceptions.payment_gateway_exceptions import (
 # Si hay varios pagos aprobados, la respuesta al cliente es la del más favorable.
 _PRIORITY = (
     PaymentCheckStatus.APPROVED,
+    PaymentCheckStatus.ALREADY_APPROVED,
     PaymentCheckStatus.CONFIRMING,
     PaymentCheckStatus.DUPLICATE,
 )
@@ -41,11 +43,15 @@ class CheckMercadoPagoPayment:
         process: ProcessMercadoPagoPayment,
         unit_of_work: MercadoPagoUnitOfWork,
         clock: IClockPort,
+        notifier: IPaymentNotifierPort | None = None,
     ) -> None:
         self._gateway = gateway
         self._process = process
         self._unit_of_work = unit_of_work
         self._clock = clock
+        # El pagador recibe la respuesta del bot en su turno; los links anulados por este pago
+        # avisan a sus clientes por aquí.
+        self._notifier = notifier
 
     async def execute(self, quote_id: UUID) -> PaymentCheckResult:
         log = get_logger("mercado_pago").bind(quote_id=str(quote_id))
@@ -63,6 +69,8 @@ class CheckMercadoPagoPayment:
             if not payment.is_approved:
                 continue
             outcome = await self._process.execute(payment.mp_payment_id)
+            if self._notifier is not None and outcome.voided_quote_ids:
+                await self._notifier.notify_voided_links(outcome.voided_quote_ids)
             status = _status_for(outcome)
             if status is PaymentCheckStatus.UNAVAILABLE:
                 unavailable = True
@@ -100,7 +108,7 @@ def _status_for(outcome: ProcessOutcome) -> PaymentCheckStatus | None:
         return PaymentCheckStatus.UNAVAILABLE
     if outcome.status is ProcessStatus.ALREADY_PROCESSED and outcome.payment_status is not None:
         return {
-            PaymentValidationStatus.VERIFIED: PaymentCheckStatus.APPROVED,
+            PaymentValidationStatus.VERIFIED: PaymentCheckStatus.ALREADY_APPROVED,
             PaymentValidationStatus.REQUIRES_MANUAL_APPROVAL: PaymentCheckStatus.CONFIRMING,
             PaymentValidationStatus.PENDING_VERIFICATION: PaymentCheckStatus.CONFIRMING,
             PaymentValidationStatus.REFUND_PENDING: PaymentCheckStatus.DUPLICATE,

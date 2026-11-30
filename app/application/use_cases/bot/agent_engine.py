@@ -430,11 +430,15 @@ class ConversationAgent:
         # La comprobación abre sus propias transacciones; el turno solo aporta el puerto.
         async with self._unit_of_work() as tx:
             result = await payments.check(tx, UUID(session.quote_id))
-        if result.status is PaymentCheckStatus.APPROVED:
+        if result.status in (PaymentCheckStatus.APPROVED, PaymentCheckStatus.ALREADY_APPROVED):
             session.payment_checks = 0
-            await self._reply(message, texts.PAYMENT_APPROVED)
+            already = result.status is PaymentCheckStatus.ALREADY_APPROVED
+            # Si ya estaba aprobado, el aviso salió por el webhook o el cron: no se repite.
+            await self._reply(
+                message, texts.PAYMENT_APPROVED_FOLLOW_UP if already else texts.PAYMENT_APPROVED
+            )
             return _ToolOutcome(
-                {"ok": True, "status": "APPROVED", "message_sent_to_client": True},
+                {"ok": True, "status": result.status.value, "message_sent_to_client": True},
                 changed_state=True,
             )
         if result.status is PaymentCheckStatus.CONFIRMING:

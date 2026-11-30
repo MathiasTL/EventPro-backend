@@ -98,6 +98,7 @@ async def test_arq_can_build_a_worker_from_the_settings(worker: ModuleType) -> N
         assert {job.name for job in arq_worker.cron_jobs} == {
             "dispatch_outbox",
             "expire_due_quotes",
+            "poll_mercado_pago_payments",
         }
     finally:
         await arq_worker.close()

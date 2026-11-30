@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Protocol
 from uuid import UUID
 
@@ -32,8 +32,15 @@ class IQuoteRepositoryPort(Protocol):
     async def list_quotes(self, filters: ListQuotesFilter) -> PageDTO[QuoteListItemDTO]:
         """Filtra por fecha del evento y ordena por envío e id descendentes."""
 
-    async def find_due(self, now: datetime) -> tuple[Quote, ...]:
-        """Bloquea vencibles sin pagos en revisión; omite filas bloqueadas por otro proceso."""
+    async def find_due(
+        self, now: datetime, *, link_grace: timedelta = timedelta(0)
+    ) -> tuple[Quote, ...]:
+        """Cotizaciones abiertas cuyo plazo venció, bloqueadas y sin pago en revisión.
+
+        Con un link de pago ``ACTIVE`` la cotización vence recién en ``expires_at + link_grace``:
+        así la consulta periódica alcanza a detectar un pago hecho al final de la vigencia
+        (spec 10, 4.8).
+        """
 
     async def has_payment_in_review(self, quote_id: UUID) -> bool:
         """PENDING_VERIFICATION o REQUIRES_MANUAL_APPROVAL impiden vencer."""

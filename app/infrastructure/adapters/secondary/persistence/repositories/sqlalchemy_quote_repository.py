@@ -1,10 +1,10 @@
 """Repositorio de cotizaciones con SQLAlchemy. No confirma: la transacción es del llamador."""
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.dtos.page_dto import PageDTO
@@ -33,6 +33,9 @@ from app.infrastructure.adapters.secondary.persistence.models.catalog_models imp
 )
 from app.infrastructure.adapters.secondary.persistence.models.client_model import ClientModel
 from app.infrastructure.adapters.secondary.persistence.models.event_model import EventModel
+from app.infrastructure.adapters.secondary.persistence.models.payment_link_model import (
+    PaymentLinkModel,
+)
 from app.infrastructure.adapters.secondary.persistence.models.payment_model import PaymentModel
 from app.infrastructure.adapters.secondary.persistence.models.quote_model import QuoteModel
 
@@ -195,7 +198,9 @@ class SqlAlchemyQuoteRepository:
         )
         return bool(await self._session.scalar(select(query)))
 
-    async def find_due(self, now: datetime) -> tuple[Quote, ...]:
+    async def find_due(
+        self, now: datetime, *, link_grace: timedelta = timedelta(0)
+    ) -> tuple[Quote, ...]:
         reviewing = (
             select(PaymentModel.id)
             .where(
@@ -206,12 +211,22 @@ class SqlAlchemyQuoteRepository:
             )
             .exists()
         )
+        active_link = (
+            select(PaymentLinkModel.id)
+            .where(
+                PaymentLinkModel.quote_id == QuoteModel.id,
+                PaymentLinkModel.status == "ACTIVE",
+            )
+            .exists()
+        )
         rows = await self._session.scalars(
             select(QuoteModel)
             .where(
                 QuoteModel.status.in_(["SENT", "PAYMENT_STARTED"]),
                 QuoteModel.expires_at <= now,
                 ~reviewing,
+                # Con link activo, el margen protege un pago que la consulta aún no detectó.
+                or_(~active_link, QuoteModel.expires_at <= now - link_grace),
             )
             .order_by(QuoteModel.id)
             .with_for_update(skip_locked=True)

@@ -1,7 +1,7 @@
 """Persistencia de los links de pago de Mercado Pago (spec 10); nunca confirma la transacción."""
 
 from collections.abc import Iterable, Sequence
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Protocol
 from uuid import UUID
 
@@ -19,6 +19,16 @@ class IPaymentLinkRepositoryPort(Protocol):
         self, quote_id: UUID, *, for_update: bool = False
     ) -> PaymentLink | None:
         """El link de la cotización o ``None``; ``for_update`` bloquea la fila."""
+
+    async def list_pollable(
+        self, *, now: datetime, grace: timedelta, limit: int
+    ) -> Sequence[PaymentLink]:
+        """Links ``ACTIVE`` con ``expires_at + grace > now`` cuya cotización espera el pago.
+
+        Incluye las cotizaciones ``EXPIRED`` dentro del margen: un pago aprobado dentro de la
+        vigencia del link se acepta aunque se detecte tarde (spec 10, 4.8). Los más antiguos
+        primero.
+        """
 
     async def list_active_for_event_dates(
         self, event_dates: Iterable[date], *, now: datetime, exclude_quote_id: UUID | None = None
