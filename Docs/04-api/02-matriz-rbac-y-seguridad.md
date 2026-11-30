@@ -150,15 +150,16 @@ Esta matriz y la [Especificación de Endpoints REST](01-especificacion-endpoints
 | `POST /events/{id}/cancel` | Sí | Sí | - | - | Libera inventario y anula el contrato. |
 | `PATCH /overrides/crew-assignments/{id}/transit-interval` | Sí | Sí | - | - | Audita `OVERRIDE_TRANSIT_INTERVAL`. |
 
-> **US-17 parcial:** `/start` reutiliza el Fake de asignaciones de US-16. Su
-> respuesta `403` para IDs fuera del alcance del operador es una excepción
+> **US-17 parcial:** `/start` consulta las asignaciones reales de `crews` y
+> `crew_assignments`. Su respuesta `403` para IDs fuera del alcance del operador
+> es una excepción
 > explícita a la regla general de `404` del módulo. El Fake de pagos no registra
 > cobros y, por defecto, no confirma ningún saldo; el registro con fotografía
 > en `/check-in-and-collect` sigue pendiente de implementación.
 
-> **US-18:** reutiliza el puerto de asignaciones y su Fake reemplazable mientras
-> E3 integra la lectura real. Sus rutas aplican la regla general `404` para IDs
-> fuera del alcance del operador, conservando la excepción `403` de `/start`.
+> **US-18:** reutiliza el puerto de asignaciones con lectura real. Sus rutas
+> aplican la regla general `404` para IDs fuera del alcance del operador,
+> conservando la excepción `403` de `/start`.
 > El usuario registrador procede del JWT; no puede elegirse en el formulario.
 > La auditoría y la consulta del comprobante siguen usando las rutas y permisos
 > de E5 para `ENCARGADO` y `SUPERADMIN`.
@@ -169,6 +170,7 @@ Esta matriz y la [Especificación de Endpoints REST](01-especificacion-endpoints
 | :--- | :---: | :---: | :---: | :---: | :--- |
 | `GET /reports/dashboard` | Sí | Sí | - | - | KPIs de RF-25. |
 | `GET /reports/financial/pnl` | Sí | Sí | - | - | Utilidad neta (RF-24). |
+| `GET /reports/financial/collections` | Sí | Sí | - | - | Cobros y saldos por cobrar (RF-24.1); separado del P&L. |
 
 ### 2.10 Conversaciones (Bandeja de WhatsApp)
 
@@ -247,4 +249,4 @@ Esta matriz y la [Especificación de Endpoints REST](01-especificacion-endpoints
 | `POST /manual-bookings/{quote_id}/refund` | Sí | Sí | - | - | Adelanto sin reserva, motivo/referencia |
 | `GET /manual-bookings/{quote_id}/contract` | Sí | Sí | - | - | Contrato emitido; sin enlace público |
 
-Autoverificación excepcional requiere SUPERADMIN y override_reason (10..500 caracteres), auditado. Sobrecupo exige motivo y no autoriza inventario inexistente. Se consulta rol/estado vigentes en BD de US-23. Tests HTTP unitarios instalan tests.auth_support.install; integración crea cuentas reales en BD efímera.
+Autoverificación excepcional (ENCARGADO o SUPERADMIN) requiere override_reason (10..500 caracteres), auditado en `AUDIT_PAYMENT` con `self_verified`. Sobrecupo exige motivo y no autoriza inventario inexistente. Se consulta rol/estado vigentes en BD de US-23. Tests HTTP unitarios instalan tests.auth_support.install; integración crea cuentas reales en BD efímera.

@@ -9,7 +9,7 @@
 * **Autenticación:** Cabecera HTTP `Authorization: Bearer <jwt_access_token>`. Las excepciones (endpoints públicos, de token de cliente, del webhook de Chatwoot y del stream SSE) se indican en cada endpoint y se resumen en la [Matriz RBAC](02-matriz-rbac-y-seguridad.md), que es el complemento obligatorio de este documento: ambos describen exactamente el mismo inventario de endpoints (método y ruta).
 * **Códigos de estado:** `200 OK` (lecturas y actualizaciones), `201 Created` (creaciones de recursos), `202 Accepted` (acción aceptada y procesada de forma asíncrona), `204 No Content` (acciones sin cuerpo de respuesta), `400`/`422` (validación), `401`/`403` (autenticación y autorización), `404` (recurso inexistente o fuera de alcance del rol), `409 Conflict` (conflicto de dominio), `410 Gone` (recurso vencido), `429` (límite de peticiones), `503` (dependencia no disponible).
 * **Identificadores de estado y enumeraciones:** todos los valores de enumeración de los *payloads* son códigos en inglés `UPPER_SNAKE_CASE` (ver [RN, sección 3.5](../01-requisitos/04-reglas-de-negocio-y-control.md#35-tabla-de-mapeo-código-etiqueta-de-interfaz-y-significado)). Las etiquetas en español pertenecen solo a la interfaz. Enumeraciones usadas en esta API:
-  * `payment_method`: `YAPE`, `PLIN`, `BANK_TRANSFER`, `CASH`.
+  * `payment_method`: `YAPE`, `PLIN`, `BANK_TRANSFER`, `CASH`, `UNSPECIFIED`. `UNSPECIFIED` («Por confirmar») solo lo asigna el bot cuando registra un comprobante recibido por WhatsApp; todo endpoint donde el personal elige un medio de pago (registro de adelanto, reembolso, extensión en vivo, cobro del saldo y reserva manual) lo rechaza con `422` y el encargado confirma el medio real al verificar el pago.
   * `concept` (pago): `ADVANCE`, `BALANCE`, `EXTENSION`.
   * `service_category`: `SHOW`, `DJ`, `DECORATION`, `TENTS`.
   * Estados de cotización, pago, evento, contrato y `audit_status`: los de las máquinas de estados de la sección 3 del documento de RN.
@@ -647,11 +647,11 @@ El canal de WhatsApp se opera a través de Chatwoot, un gateway de mensajería a
 
 #### `POST /payments/advance`
 * **Descripción:** Recibe la captura del comprobante de adelanto del 10% asociado a una cotización (RF-11). Es la ruta HTTP equivalente a la recepción de la imagen por WhatsApp.
-* **Seguridad:** Roles `ENCARGADO` o `SUPERADMIN` (registro en nombre del cliente). El bot de WhatsApp ejecuta el mismo caso de uso al recibir la imagen del cliente.
+* **Seguridad:** Roles `ENCARGADO` o `SUPERADMIN` (registro en nombre del cliente). Cuando el cliente envía por WhatsApp una imagen o un PDF del comprobante de una cotización en `PAYMENT_STARTED`, el bot registra el adelanto con el mismo caso de uso (importe igual al `advance_amount` de la cotización, `payment_method = UNSPECIFIED`, estado `PENDING_VERIFICATION`), responde una confirmación al cliente y deriva la conversación con `handoff_reason = PAYMENT_RECEIPT`. Si ya existe un adelanto pendiente o en revisión no crea otro; si el archivo no es una imagen o PDF válido (máximo 5 MB) pide reenviarlo y no registra nada.
 * **Content-Type:** `multipart/form-data`
 * **Form Data:**
   * `quote_id`: UUID de la cotización.
-  * `payment_method`: `YAPE`, `PLIN` o `BANK_TRANSFER`.
+  * `payment_method`: `YAPE`, `PLIN` o `BANK_TRANSFER` (`UNSPECIFIED` se rechaza con `422`).
   * `amount`: `100.00` (debe ser exactamente `advance_amount` de la cotización).
   * `transaction_reference`: número de operación (opcional).
   * `receipt_file`: Archivo binario (JPEG, PNG, WebP o PDF; máximo 5 MB).
@@ -729,11 +729,13 @@ El canal de WhatsApp se opera a través de Chatwoot, un gateway de mensajería a
 * **Descripción:** El encargado aprueba o rechaza el comprobante de un adelanto (RF-12, PC-06). Al aprobar se ejecuta la revalidación autoritativa y atómica de disponibilidad con bloqueo Redis (RN-09); si el cupo está lleno o se supera el umbral, el pago pasa a `REQUIRES_MANUAL_APPROVAL` y se resuelve con `POST /overrides/payments/{id}/approve-simultaneous`. El rechazo por comprobante inválido o ilegible se permite desde `PENDING_VERIFICATION` y también desde `REQUIRES_MANUAL_APPROVAL`; el reintento del cliente crea un nuevo pago.
 * **Valores de `status` aceptados:** `VERIFIED` o `REJECTED`. Solo aplica a pagos `ADVANCE` en `PENDING_VERIFICATION` (ambos valores) o `REQUIRES_MANUAL_APPROVAL` (solo `REJECTED`; la aprobación de un pago en este estado es la acción `APPROVE` del endpoint de overrides).
 * **Seguridad:** Requiere rol `ENCARGADO` o `SUPERADMIN`.
+* **Creación del evento (flujo conversacional):** `event_id` es opcional. Si se omite al verificar un `ADVANCE` cuya cotización está `PAYMENT_STARTED` y aún no tiene evento, el backend crea en la misma transacción el evento `AWAITING_SIGNATURE` a partir de la cotización (fecha, hora, dirección, distrito, paquete, temática, importes con movilidad, copia literal de `quotes.observations` en `events.client_observations` y reservas de inventario del paquete), convierte la cotización a `CONVERTED`, marca el pago `VERIFIED` con ese evento y emite el contrato como en el flujo con `event_id`. Si la cotización ya tiene un evento, se reutiliza (no se duplican evento ni contrato). Si no hay cupo (inventario insuficiente o umbral de simultaneidad superado), no se crea nada: el pago pasa a `REQUIRES_MANUAL_APPROVAL`. Si se envía `event_id`, se conserva el comportamiento anterior (el evento debe existir, pertenecer a la cotización y estar en `AWAITING_SIGNATURE`; la cotización no se convierte). Para conceptos distintos de `ADVANCE`, `event_id` se sigue exigiendo.
 * **Request Body:**
   ```json
   {
     "status": "VERIFIED",
-    "rejection_reason": null
+    "rejection_reason": null,
+    "event_id": null
   }
   ```
   Para rechazar: `{"status": "REJECTED", "rejection_reason": "La captura está cortada y no se ve el monto."}` (`rejection_reason` obligatorio).
@@ -742,11 +744,11 @@ El canal de WhatsApp se opera a través de Chatwoot, un gateway de mensajería a
   {
     "payment_id": "pay-11a2...",
     "validation_status": "VERIFIED",
-    "event_created_id": "evt-77a8...",
-    "contract_status": "ISSUED"
+    "rejection_reason": null,
+    "event_id": "7b0f6c1e-..."
   }
   ```
-  Si la revalidación autoritativa detecta cupo lleno, `validation_status` es `REQUIRES_MANUAL_APPROVAL`, `event_created_id` y `contract_status` son `null` y se incluye `"reason": "CONFLICT"` o `"reason": "THRESHOLD_EXCEEDED"`. Con `REJECTED`, `validation_status` es `REJECTED` y se notifica al cliente por WhatsApp con el motivo y la instrucción de reintento.
+  `event_id` es el evento vinculado al pago (creado o reutilizado). Si no hay cupo, `validation_status` es `REQUIRES_MANUAL_APPROVAL` y `event_id` es `null`. Con `REJECTED`, `validation_status` es `REJECTED` y se notifica al cliente por WhatsApp con el motivo y la instrucción de reintento.
 * **Errores:** `409` (`invalid-payment-state`, el pago ya no está en un estado que admita la acción), `422` (`validation-error`).
 
 #### `PATCH /payments/{id}/audit`
@@ -812,7 +814,7 @@ El canal de WhatsApp se opera a través de Chatwoot, un gateway de mensajería a
 * **Descripción:** Cambia la nota del evento y regenera el PDF antes de firmar; audita valores previos/nuevos. Un contrato emitido rota el enlace y reinicia OTP; un borrador conserva `DRAFT` sin envío.
 * **Seguridad:** `ENCARGADO` o `SUPERADMIN`.
 * **Request:** `{"client_observations":"texto literal o null"}`; el campo es obligatorio y admite hasta 5000 caracteres. Para borrar la nota, enviar JSON `null`, no la cadena `"null"`.
-* **Respuesta:** `200 OK`, detalle actualizado. `404` inexistente; `409 invalid-contract-state` si está firmado/anulado o el evento no admite cambios; `422` validación.
+* **Respuesta:** `200 OK`, detalle actualizado con `client_observations` (texto o `null`). `404` inexistente; `409 invalid-contract-state` si está firmado/anulado o el evento no admite cambios; `422` validación.
 
 El contrato se crea automáticamente al validar el adelanto (RF-13): se compila el PDF, el contrato pasa a `ISSUED` y se envía por WhatsApp un enlace de firma de un solo uso (`/contracts/sign/{token}`). El `{token}` es un valor criptográfico aleatorio con expiración (`signature_token_expires_at`); solo se almacena su hash. Un token solo da acceso al contrato al que pertenece. La firma electrónica es un flujo propio (ADR-07): visualización, OTP por WhatsApp, firma manuscrita y sello PAdES.
 
@@ -841,7 +843,7 @@ El contrato se crea automáticamente al validar el adelanto (RF-13): se compila 
   ```
 
 #### `GET /contracts/{id}`
-* **Descripción:** Detalle del contrato: estado, vigencia del enlace de firma y metadatos de la firma (si está firmado).
+* **Descripción:** Detalle del contrato con estado, vigencia del enlace y metadatos de firma. `client_observations` contiene la nota actual del evento en `DRAFT` e `ISSUED` y es `null` en `SIGNED` y `VOIDED`.
 * **Seguridad:** Roles `ENCARGADO` o `SUPERADMIN`. Los usuarios `OPERADOR` no tienen acceso a contratos.
 * **Response `200 OK`:**
   ```json
@@ -851,6 +853,7 @@ El contrato se crea automáticamente al validar el adelanto (RF-13): se compila 
     "event_id": "evt-77a8...",
     "status": "SIGNED",
     "is_manual_mode": false,
+    "client_observations": null,
     "custom_clauses": null,
     "signature_token_expires_at": "2026-09-30T20:50:00Z",
     "signed_at": "2026-09-23T21:05:00Z",
@@ -1043,22 +1046,20 @@ Los usuarios `OPERADOR` solo ven y operan los eventos que tienen asignado su ele
     }
   ]
   ```
-  `client_name` se obtiene de `clients` a través de la cotización del evento.
+  `client_name`, `package_name` y `theme_name` se obtienen de `clients`, `packages` y `themes` a través de la cotización del evento. Una cotización sin temática muestra `Sin temática`.
 
-> **Implementación provisional — US-16, Slice 1:** la ruta publicada es
+> **US-16, Slice 1:** la ruta publicada es
 > `GET /api/v1/events/schedule`. Se implementan `from_date`, `to_date` y `status`
 > (opcionales, combinables, límites inclusivos). `district`, `theme_id` y `crew_id`
 > responden `422` hasta la entrega de esos filtros. Un rango invertido también
 > responde `422`; sin coincidencias se devuelve `[]`. El orden es fecha, hora e ID.
 >
-> Los eventos se consultan en PostgreSQL. Mientras E1/E3 integran sus tablas, los
-> puertos de enriquecimiento se conectan a fakes reemplazables en DI: sin datos
-> asociados devuelven `Cliente pendiente de integración`, `Paquete pendiente de
-> integración`, `Temática pendiente de integración` y `crews: []`. No se insertan
-> datos simulados en la base. `ENCARGADO` y `SUPERADMIN` pueden consultar todos los
-> eventos; `OPERADOR` solo los IDs asignados por el fake y, sin asignaciones,
-> recibe `403` indicando que requiere asignación activa. Esta excepción temporal
-> se sustituirá por la lectura de `crews.user_id` y `crew_assignments`.
+> Los eventos, detalles de la cotización y elencos asignados se consultan en
+> PostgreSQL. Un evento sin elencos asignados devuelve `crews: []`; si falta una
+> cotización, se usan nombres de respaldo y se registra una advertencia.
+> `ENCARGADO` y `SUPERADMIN` pueden consultar todos los eventos; `OPERADOR` solo
+> los eventos asignados a su elenco activo mediante `crews.user_id` y
+> `crew_assignments`. Sin asignaciones activas recibe `403`.
 > `client_observations` conserva el texto literal y puede ser `null`; las horas
 > se serializan como `HH:MM` y el saldo como número JSON en PEN, calculado con
 > decimales: `max(final_total_amount - advance_paid - pre_show_balance_paid - extra_hours_amount, 0)`.
@@ -1067,7 +1068,7 @@ Los usuarios `OPERADOR` solo ven y operan los eventos que tienen asignado su ele
 > adicionales, incluso al cruzar medianoche o extenderse varios días. El horario
 > contratado en PostgreSQL se conserva. La comprobación de disponibilidad usa
 > asignaciones y reservas reales; el enriquecimiento y autorización del operador
-> siguen usando el puerto Fake hasta la integración E3.
+> utilizan las asignaciones reales de `crew_assignments`.
 
 #### `GET /events/{id}`
 * **Descripción:** Detalle operativo del evento: datos de la locación, observaciones, extras, elencos asignados, desglose económico y pagos registrados.
@@ -1151,13 +1152,13 @@ Los usuarios `OPERADOR` solo ven y operan los eventos que tienen asignado su ele
   `403` (`forbidden`, sin asignación), `404` (`not-found`, evento inexistente
   dentro del alcance autorizado), `409` (`invalid-event-state`),
   `422` (`validation-error`, UUID/cuerpo inválidos).
-* **Dependencias provisionales:** se reutiliza el Fake de asignaciones de US-16.
-  `FakePreShowPaymentVerificationAdapter` recibe un mapa `event_id -> Money`
+* **Dependencias provisionales:** la asignación del operador se consulta en
+  `crews` y `crew_assignments`. `FakePreShowPaymentVerificationAdapter` recibe un mapa `event_id -> Money`
   con el total `BALANCE` verificado; sin entrada devuelve cero. La DI por defecto
   usa un mapa vacío: no autoriza un evento con saldo pendiente, aunque
   `events.pre_show_balance_paid` aparente estar pagado. Para una demostración o
-  test se inyecta un Fake configurado mediante `get_pre_show_payment_verification_port`
-  y `get_crew_schedule_read_port`; no hay un endpoint para simular pagos.
+  test se inyecta un Fake configurado mediante `get_pre_show_payment_verification_port`;
+  no hay un endpoint para simular pagos.
   E5 sustituirá el Fake por su lectura real de pagos `BALANCE` en `VERIFIED`.
 * **Límite de la entrega:** no crea pagos ni recibe evidencia; el flujo completo
   de US-17 requiere los endpoints siguientes. `show_started_at` corresponde a
@@ -1276,6 +1277,7 @@ Los usuarios `OPERADOR` solo ven y operan los eventos que tienen asignado su ele
 * **Descripción:** Resolución manual de un pago en estado `REQUIRES_MANUAL_APPROVAL`, ya sea por superar el umbral `SIMULTANEOUS_SHOWS_THRESHOLD` (3 por defecto) o por cupo lleno al validar (RF-20, RN-04, RN-09, PC-03). La aprobación es un estado del pago, no del evento. Registra `APPROVE_OVERBOOKED_PAYMENT` o `REJECT_OVERBOOKED_PAYMENT` en `audit_logs`. El rechazo por comprobante inválido se hace con `PATCH /payments/{id}/verify`, no con este endpoint.
 * **Seguridad:** Roles `ENCARGADO` o `SUPERADMIN`.
 * **Request Body:** `{"action": "APPROVE", "notes": "Se contrató elenco adicional freelance."}` o `{"action": "REJECT", "notes": "Sin elenco de respaldo."}`
+* **`event_id` opcional (`APPROVE`):** si se omite en un `ADVANCE` cuya cotización aún no tiene evento (flujo conversacional), el backend crea en la misma transacción el evento `AWAITING_SIGNATURE` con sus reservas de inventario y la copia de `quotes.observations`, sin revalidar el cupo (la aprobación es el sobrecupo autorizado), convierte la cotización a `CONVERTED`, verifica el pago y emite el contrato. Si la cotización ya tiene evento, se reutiliza. Si se envía `event_id`, se conserva el comportamiento anterior.
 * **Response `200 OK`:** con `APPROVE`: `{"payment_id": "...", "validation_status": "VERIFIED", "event_created_id": "evt-77a8..."}`; con `REJECT`: `{"payment_id": "...", "validation_status": "REFUND_PENDING"}`
 * **Errores:** `409` (`invalid-payment-state`, el pago no está en `REQUIRES_MANUAL_APPROVAL`).
 
@@ -1357,6 +1359,24 @@ Los usuarios `OPERADOR` solo ven y operan los eventos que tienen asignado su ele
   }
   ```
 
+#### `GET /reports/financial/collections`
+* **Descripción:** Cobros del período (RF-24.1, US-21.1), separados del P&L de US-21. Muestra pagos verificados, pagos pendientes de verificación, devoluciones y saldos por cobrar. No modifica el criterio `SETTLED` ni el cálculo de utilidad del P&L.
+* **Seguridad:** Roles `ENCARGADO` o `SUPERADMIN`.
+* **Query Params:** Los mismos que `/reports/financial/pnl`: `period_type=MONTHLY|WEEKLY`, `year` y `month` o `week`, con las mismas reglas de validación y respuesta `422`.
+* **Período:** Rango interno `[inicio, fin)`; `period` conserva el formato `YYYY-MM` o `YYYY-Www`. La fecha del pago es la fecha local de Lima de `coalesce(verified_at, created_at)` para pagos `VERIFIED`; los pendientes y las devoluciones se agrupan por `created_at` en Lima.
+* **Cálculo:** `collected` suma pagos `VERIFIED` por concepto `ADVANCE`, `BALANCE` y `EXTENSION`. `pending_verification` suma `PENDING_VERIFICATION` y `REQUIRES_MANUAL_APPROVAL`. `refunds` presenta `REFUND_PENDING` y `REFUNDED` de adelantos como información; no se resta de `collected`. `receivable` considera eventos del período por `event_date`, excepto `SETTLED` y `CANCELLED`, y suma por evento `max(total esperado − pagos VERIFIED de su cotización en cualquier fecha, 0)`. El total esperado es `events.final_total_amount` cuando es positivo; en otro caso, `quotes.total_amount`. El contador incluye solo eventos con saldo positivo.
+* **Respuesta sin datos:** `200` con importes y contadores en cero. **Errores:** `401` sin autenticación, `403` rol no permitido, `422` período inválido.
+* **Response `200 OK`:**
+  ```json
+  {
+    "period": "2026-11",
+    "collected": {"advance": 100.00, "balance": 0.00, "extension": 0.00, "total": 100.00, "payments_count": 1},
+    "pending_verification": {"amount": 0.00, "payments_count": 0},
+    "refunds": {"refund_pending": 0.00, "refunded": 0.00},
+    "receivable": {"amount": 980.50, "events_count": 1}
+  }
+  ```
+
 ---
 
 ### 2.14 Módulo: Conversaciones (`/conversations`)
@@ -1403,7 +1423,7 @@ Bandeja de conversaciones de WhatsApp dentro de EventPro (ADR-10). Chatwoot es l
     "total": 1
   }
   ```
-  `status` es `pending`, `open` o `resolved`; `handoff_reason` es `CLIENT_REQUEST`, `BOT_NOT_UNDERSTOOD`, `MANUAL_TAKEOVER`, `BOT_ERROR` o `null`; `quote_id`, `quote_status`, `assigned_user_id`, `assigned_user_name` y `handed_off_at` son `null` cuando no aplican; `client.id` es `null` si el teléfono aún no corresponde a un cliente registrado (`client.name` cae al nombre del contacto o al teléfono). `quote_status` es el estado de la cotización vinculada. `lead_status` es un estado comercial **derivado y de solo lectura**, nunca nulo: `QUOTING` (sin cotización), `QUOTE_SENT` (`SENT`), `PAYMENT_STARTED`, `CONVERTED`, `QUOTE_CLOSED` (`EXPIRED` o `CANCELLED`) y `EVENT_DONE` (evento `SETTLED` o marca manual; especificación 09, D25). Salvo `EVENT_DONE`, que admite marca manual, no se escribe. `unread_count` es el contador de mensajes del cliente sin leer, compartido entre encargados. `assigned_user_id` solo se informa cuando `status` es `open`.
+  `status` es `pending`, `open` o `resolved`; `handoff_reason` es `CLIENT_REQUEST`, `BOT_NOT_UNDERSTOOD`, `MANUAL_TAKEOVER`, `BOT_ERROR`, `PAYMENT_RECEIPT` o `null`; `quote_id`, `quote_status`, `assigned_user_id`, `assigned_user_name` y `handed_off_at` son `null` cuando no aplican; `client.id` es `null` si el teléfono aún no corresponde a un cliente registrado (`client.name` cae al nombre del contacto o al teléfono). `quote_status` es el estado de la cotización vinculada. `lead_status` es un estado comercial **derivado y de solo lectura**, nunca nulo: `QUOTING` (sin cotización), `QUOTE_SENT` (`SENT`), `PAYMENT_STARTED`, `CONVERTED`, `QUOTE_CLOSED` (`EXPIRED` o `CANCELLED`) y `EVENT_DONE` (evento `SETTLED` o marca manual; especificación 09, D25). Salvo `EVENT_DONE`, que admite marca manual, no se escribe. `unread_count` es el contador de mensajes del cliente sin leer, compartido entre encargados. `assigned_user_id` solo se informa cuando `status` es `open`.
 * **Errores:** `403` (`forbidden`, `assigned_user_id` enviado por un `ENCARGADO`), `422` (`validation-error`, `q` de menos de 2 caracteres), `503` (`messaging-gateway-unavailable`).
 
 #### `GET /conversations/{id}`
@@ -1611,7 +1631,7 @@ Fachada transaccional de PC-05. Las rutas `/quotes`, `/quotes/{id}/pay-advance` 
 | `POST /manual-bookings/{quote_id}/refund` | action REQUEST/CONFIRM, reason >= 10 caracteres | 200: REFUND_PENDING/REFUNDED; 409 transición inválida |
 | `GET /manual-bookings/{quote_id}/contract` | UUID | 200: filename y pdf_base64; 404 sin contrato |
 
-Todas requieren JWT de cuenta activa ENCARGADO/SUPERADMIN. Errores: 401 sin sesión, 403 rol insuficiente, 422 validación. Autoverificación requiere SUPERADMIN y motivo; sin excepción retorna 422. ADVANCE_PERCENT aplica solo a servicios. Comprobante máximo 5 MiB y validación por contenido.
+Todas requieren JWT de cuenta activa ENCARGADO/SUPERADMIN. Errores: 401 sin sesión, 403 rol insuficiente, 422 validación. Autoverificación (ENCARGADO o SUPERADMIN) requiere `override_reason` de al menos 10 caracteres; sin excepción retorna 422. ADVANCE_PERCENT aplica solo a servicios. Comprobante máximo 5 MiB y validación por contenido.
 
 Campos y estados completos: [Flujo administrativo](03-flujo-manual-entregable.md). Contrato ISSUED queda pendiente de firma; no representa una transferencia ni envío automático al cliente.
 

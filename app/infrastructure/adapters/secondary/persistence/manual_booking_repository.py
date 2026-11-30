@@ -32,15 +32,14 @@ from app.domain.value_objects.liquidation import Liquidation
 from app.domain.value_objects.mobility import MobilityResult, MobilityScenario
 from app.domain.value_objects.money import Money
 from app.domain.value_objects.time_window import TimeWindow
+from app.infrastructure.adapters.secondary.persistence.event_provisioning import (
+    add_event_with_reservations,
+)
 from app.infrastructure.adapters.secondary.persistence.mappers.payment_mapper import (
     payment_to_domain,
     payment_to_model,
 )
 from app.infrastructure.adapters.secondary.persistence.models.audit_log import AuditLog
-from app.infrastructure.adapters.secondary.persistence.models.event_model import EventModel
-from app.infrastructure.adapters.secondary.persistence.models.event_resource_models import (
-    InventoryReservationModel,
-)
 from app.infrastructure.adapters.secondary.persistence.models.payment_model import PaymentModel
 from app.infrastructure.adapters.secondary.persistence.repositories import (
     sqlalchemy_event_occupancy,
@@ -123,8 +122,9 @@ class SqlAlchemyManualBookingStore:
               q.event_date, q.event_time,
               q.package_id, q.services_subtotal, q.total_amount, q.advance_amount,
               q.pending_balance, q.final_mobility_amount, q.status,
-              q.manual_request_hash, q.expires_at, q.observations,
+              q.manual_request_hash, q.expires_at, q.observations, q.client_provides_mobility,
               c.full_name, c.phone, c.dni, c.ruc, p.name AS package_name, p.duration_minutes,
+              p.service_category, p.description AS package_description,
               t.name AS theme_name, pay.id AS payment_id, pay.validation_status,
               pay.evidence_path, pay.amount AS paid_amount, pay.registered_by_user_id,
               e.id AS event_id, e.event_code, co.id AS contract_id,
@@ -209,6 +209,9 @@ class SqlAlchemyManualBookingStore:
                 f"{entry['name']} x {entry['quantity']}: S/ {entry['subtotal']:.2f}"
                 for entry in extras
             ),
+            service_category=row["service_category"],
+            package_description=row["package_description"],
+            client_provides_mobility=bool(row["client_provides_mobility"]),
         )
 
     async def _stage(
@@ -321,35 +324,21 @@ class SqlAlchemyManualBookingStore:
         *,
         draft: bool = False,
     ) -> ManualBooking:
-        self._session.add(
-            EventModel(
-                id=event_id,
-                event_code="EVT-" + event_id.hex[:20].upper(),
-                quote_id=booking.quote_id,
-                event_date=booking.event_date,
-                start_time=booking.start_time,
-                end_time=window.end.time(),
-                address=booking.address,
-                district=booking.district,
-                total_services_amount=booking.total_amount - booking.mobility_amount,
-                total_mobility_amount=booking.mobility_amount,
-                final_total_amount=booking.total_amount,
-                advance_paid=booking.advance_amount,
-                status="AWAITING_SIGNATURE",
-                client_observations=booking.observations,
-            )
+        await add_event_with_reservations(
+            self._session,
+            event_id=event_id,
+            quote_id=booking.quote_id,
+            event_date=booking.event_date,
+            start_time=booking.start_time,
+            address=booking.address,
+            district=booking.district,
+            total_amount=booking.total_amount,
+            mobility_amount=booking.mobility_amount,
+            advance_amount=booking.advance_amount,
+            observations=booking.observations,
+            window=window,
+            requirements=requirements,
         )
-        await self._session.flush()
-        for requirement in requirements:
-            self._session.add(
-                InventoryReservationModel(
-                    event_id=event_id,
-                    inventory_item_id=requirement.inventory_item_id,
-                    quantity=requirement.quantity,
-                    starts_at=window.start,
-                    ends_at=window.end,
-                )
-            )
         model = await self._session.scalar(
             select(PaymentModel).where(PaymentModel.id == booking.payment_id).with_for_update()
         )
@@ -381,6 +370,7 @@ class SqlAlchemyManualBookingStore:
                     "validation_status": payment.validation_status.value,
                     "event_id": str(event_id),
                     "override_reason": override_reason,
+                    "self_verified": booking.registered_by_user_id == user_id,
                 },
             )
         )

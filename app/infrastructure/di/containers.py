@@ -1,5 +1,5 @@
 from collections.abc import AsyncIterator
-from functools import lru_cache
+from functools import lru_cache, partial
 from typing import Annotated
 
 import httpx
@@ -8,6 +8,7 @@ from fastapi import Depends
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.application.dtos.contract_dto import PromoterIdentity
 from app.application.dtos.quote_dto import (
     BankTransferInstructionDTO,
     PaymentInstructionsDTO,
@@ -21,7 +22,10 @@ from app.application.ports.input.event_extension_port import (
 )
 from app.application.ports.input.event_schedule_port import IGetEventSchedulePort
 from app.application.ports.input.event_start_port import IStartEventPort
-from app.application.ports.input.financial_report_port import IGetFinancialPnlPort
+from app.application.ports.input.financial_report_port import (
+    IGetFinancialCollectionsPort,
+    IGetFinancialPnlPort,
+)
 from app.application.ports.input.quote_create_port import ICreateQuotePort
 from app.application.ports.input.quote_expiry_port import IExpireDueQuotesPort
 from app.application.ports.input.quote_lifecycle_port import ICancelQuotePort, IPayAdvancePort
@@ -77,10 +81,12 @@ from app.application.use_cases.auth.refresh import RefreshUseCase
 from app.application.use_cases.bot.agent_engine import ConversationAgent
 from app.application.use_cases.bot.bot_handoff import BotHandoffRecorder
 from app.application.use_cases.bot.handle_incoming_message import HandleIncomingMessage
+from app.application.use_cases.bot.payment_receipt import PaymentReceiptHandler
 from app.application.use_cases.catalog.manage_catalog import ManageCatalogUseCase
 from app.application.use_cases.clients.find_clients import FindClientsUseCase
 from app.application.use_cases.clients.get_client import GetClientUseCase
 from app.application.use_cases.contract.create_manual_contract import CreateManualContract
+from app.application.use_cases.contract.ensure_quote_event import EnsureQuoteEvent
 from app.application.use_cases.contract.manage_contracts import ManageContracts
 from app.application.use_cases.contract.sign_contract import SignContract
 from app.application.use_cases.crew.manage_crews import ManageCrewsUseCase
@@ -92,6 +98,9 @@ from app.application.use_cases.event.register_event_extension import RegisterEve
 from app.application.use_cases.event.settle_event import SettleEventUseCase
 from app.application.use_cases.event.start_event import StartEventUseCase
 from app.application.use_cases.financial.get_executive_dashboard import GetExecutiveDashboardUseCase
+from app.application.use_cases.financial.get_financial_collections import (
+    GetFinancialCollectionsUseCase,
+)
 from app.application.use_cases.financial.get_financial_pnl import GetFinancialPnlUseCase
 from app.application.use_cases.messaging.conversation_assignment import (
     ReleaseConversation,
@@ -128,6 +137,9 @@ from app.application.use_cases.payment.get_payment_evidence import GetPaymentEvi
 from app.application.use_cases.payment.list_payments import ListPaymentsUseCase
 from app.application.use_cases.payment.refund_payment import RefundPaymentUseCase
 from app.application.use_cases.payment.register_advance_payment import RegisterAdvancePaymentUseCase
+from app.application.use_cases.payment.register_payment_receipt import (
+    RegisterPaymentReceiptUseCase,
+)
 from app.application.use_cases.payment.verify_payment import VerifyPaymentUseCase
 from app.application.use_cases.quote.cancel_quote import CancelQuoteUseCase
 from app.application.use_cases.quote.confirm_manual_booking import ConfirmManualBookingUseCase
@@ -187,10 +199,6 @@ from app.infrastructure.adapters.secondary.external_services.fake_messaging_adap
 from app.infrastructure.adapters.secondary.external_services.fake_route_estimator_adapter import (
     FakeRouteEstimatorAdapter,
 )
-from app.infrastructure.adapters.secondary.external_services.fake_schedule_adapters import (
-    FakeCrewScheduleReadAdapter,
-    FakeQuoteScheduleReadAdapter,
-)
 from app.infrastructure.adapters.secondary.external_services.openai.openai_language_model_adapter import (  # noqa: E501
     OpenAILanguageModelAdapter,
 )
@@ -218,6 +226,9 @@ from app.infrastructure.adapters.secondary.persistence.manual_booking_repository
 from app.infrastructure.adapters.secondary.persistence.manual_contract_repository import (
     SqlAlchemyManualContractStore,
 )
+from app.infrastructure.adapters.secondary.persistence.quote_event_store import (
+    SqlAlchemyQuoteEventStore,
+)
 from app.infrastructure.adapters.secondary.persistence.refresh_token_repository import (
     SQLAlchemyRefreshTokenRepository,
 )
@@ -239,6 +250,10 @@ from app.infrastructure.adapters.secondary.persistence.repositories.sqlalchemy_d
 )
 from app.infrastructure.adapters.secondary.persistence.repositories.sqlalchemy_financial_repository import (  # noqa: E501
     SqlAlchemyFinancialRepository,
+)
+from app.infrastructure.adapters.secondary.persistence.repositories.sqlalchemy_schedule_read_adapters import (  # noqa: E501
+    SqlAlchemyCrewScheduleReadAdapter,
+    SqlAlchemyQuoteScheduleReadAdapter,
 )
 from app.infrastructure.adapters.secondary.persistence.sqlalchemy_bot_unit_of_work import (
     SqlAlchemyBotUnitOfWork,
@@ -369,14 +384,16 @@ def get_list_audit_logs_use_case() -> ListAuditLogsUseCase:
     return ListAuditLogsUseCase(get_audit_log_port())
 
 
-@lru_cache
-def get_quote_schedule_read_port() -> IQuoteScheduleReadPort:
-    return FakeQuoteScheduleReadAdapter()
+def get_quote_schedule_read_port(
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> IQuoteScheduleReadPort:
+    return SqlAlchemyQuoteScheduleReadAdapter(session)
 
 
-@lru_cache
-def get_crew_schedule_read_port() -> ICrewScheduleReadPort:
-    return FakeCrewScheduleReadAdapter()
+def get_crew_schedule_read_port(
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> ICrewScheduleReadPort:
+    return SqlAlchemyCrewScheduleReadAdapter(session)
 
 
 @lru_cache
@@ -755,6 +772,12 @@ def get_financial_pnl_use_case(
     return GetFinancialPnlUseCase(SqlAlchemyFinancialRepository(session))
 
 
+def get_financial_collections_use_case(
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> IGetFinancialCollectionsPort:
+    return GetFinancialCollectionsUseCase(SqlAlchemyFinancialRepository(session))
+
+
 def get_executive_dashboard_use_case(
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> IGetExecutiveDashboardPort:
@@ -776,15 +799,6 @@ def get_register_advance_payment_use_case(
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> RegisterAdvancePaymentUseCase:
     return RegisterAdvancePaymentUseCase(get_payment_repository(session))
-
-
-def get_verify_payment_use_case(
-    session: Annotated[AsyncSession, Depends(get_session)],
-) -> VerifyPaymentUseCase:
-    return VerifyPaymentUseCase(
-        sqlalchemy_payment_repository.SqlAlchemyPaymentRepository(session, commit_on_save=False),
-        get_contract_use_case(session),
-    )
 
 
 def get_audit_payment_use_case(
@@ -838,6 +852,21 @@ def get_catalog_read_port(
     return SqlAlchemyCatalogReadRepository(session)
 
 
+def get_verify_payment_use_case(
+    session: Annotated[AsyncSession, Depends(get_session)],
+    availability: Annotated[IAvailabilityPort, Depends(get_availability_port)],
+) -> VerifyPaymentUseCase:
+    return VerifyPaymentUseCase(
+        sqlalchemy_payment_repository.SqlAlchemyPaymentRepository(session, commit_on_save=False),
+        get_contract_use_case(session),
+        EnsureQuoteEvent(
+            SqlAlchemyQuoteEventStore(session),
+            get_catalog_read_port(session),
+            availability,
+        ),
+    )
+
+
 def get_catalog_admin_port(
     session: Annotated[AsyncSession, Depends(get_catalog_write_session, scope="function")],
 ) -> ICatalogAdminPort:
@@ -866,12 +895,16 @@ def get_manage_crews_use_case(
 
 def get_approve_overbooked_payment_use_case(
     session: Annotated[AsyncSession, Depends(get_session)],
+    availability: Annotated[IAvailabilityPort, Depends(get_availability_port)],
 ) -> ApproveOverbookedPaymentUseCase:
     return ApproveOverbookedPaymentUseCase(
         sqlalchemy_payment_repository.SqlAlchemyPaymentRepository(session, commit_on_save=False),
         AuditService(SQLAlchemyAuditLogAdapter(get_sessionmaker(), session=session)),
         sqlalchemy_event_repository.SqlAlchemyEventRepository(session),
         get_contract_use_case(session),
+        EnsureQuoteEvent(
+            SqlAlchemyQuoteEventStore(session), get_catalog_read_port(session), availability
+        ),
     )
 
 
@@ -917,8 +950,6 @@ def clear_application_caches() -> None:
     get_list_audit_logs_use_case.cache_clear()
     get_evidence_storage.cache_clear()
     get_extension_evidence_storage.cache_clear()
-    get_quote_schedule_read_port.cache_clear()
-    get_crew_schedule_read_port.cache_clear()
     get_pre_show_payment_verification_port.cache_clear()
     get_clock_port.cache_clear()
     get_mobility_tariff.cache_clear()
@@ -1011,9 +1042,23 @@ def get_confirm_manual_booking_use_case(
         catalog,
         availability,
         documents,
-        contract_pdf,
+        partial(contract_pdf, promoter=get_promoter_identity()),
         get_contract_use_case(session),
         SqlAlchemyContractRepository(session).next_number,
+    )
+
+
+def get_promoter_identity() -> PromoterIdentity:
+    settings = get_settings()
+    return PromoterIdentity(
+        legal_name=settings.promoter_legal_name,
+        commercial_name=settings.promoter_commercial_name,
+        ruc=settings.promoter_ruc,
+        address=settings.promoter_address,
+        city=settings.promoter_city,
+        email=settings.promoter_email,
+        phone=settings.promoter_phone,
+        clauses_version=settings.contract_clauses_version,
     )
 
 
@@ -1024,7 +1069,7 @@ def get_contract_use_case(
     return ManageContracts(
         SqlAlchemyContractRepository(session),
         PostgresBookingDocuments(session),
-        ReportLabContractPdf(),
+        ReportLabContractPdf(promoter=get_promoter_identity()),
         get_enqueue_message_use_case(session),
         get_clock_port(),
         frontend_url=settings.contract_frontend_url,
@@ -1215,13 +1260,22 @@ def get_bot_lock() -> ICacheLockPort:
 def build_bot_transaction(session: AsyncSession) -> BotTransaction:
     """Casos de uso del bot sobre la sesión de un turno (spec 08, sección 6, pregunta 5).
 
-    CreateQuote, PayAdvance y EnqueueMessage comparten sesión y commit de la unidad de trabajo.
+    CreateQuote, PayAdvance, RegisterPaymentReceipt y EnqueueMessage comparten sesión y commit
+    de la unidad de trabajo.
     """
 
     return BotTransaction(
         create_quote=build_create_quote_use_case(session),
         pay_advance=build_pay_advance_use_case(session),
         enqueue_message=get_enqueue_message_use_case(session),
+        register_receipt=RegisterPaymentReceiptUseCase(
+            get_quote_repository(session),
+            RegisterAdvancePaymentUseCase(
+                sqlalchemy_payment_repository.SqlAlchemyPaymentRepository(
+                    session, commit_on_save=False
+                )
+            ),
+        ),
         catalog=get_catalog_read_port(session),
         conversation_links=sqlalchemy_conversation_link_repository.SqlAlchemyConversationLinkRepository(
             session
@@ -1270,6 +1324,11 @@ def get_handle_incoming_message_use_case() -> HandleIncomingMessage:
         messaging=get_messaging_port(),
         clock=get_clock_port(),
         lock=get_bot_lock(),
+        receipts=PaymentReceiptHandler(
+            unit_of_work=get_bot_unit_of_work(),
+            messaging=get_messaging_port(),
+            storage=get_evidence_storage(),
+        ),
         handoffs=BotHandoffRecorder(
             links=SqlAlchemyConversationLinkUnitOfWork(get_sessionmaker()),
             lookup=get_inbox_lookup(),
