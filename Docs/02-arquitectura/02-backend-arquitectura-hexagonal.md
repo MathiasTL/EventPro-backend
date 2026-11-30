@@ -71,6 +71,13 @@ app/
 │   │       ├── gateway_event_port.py        # IGatewayEventPort (interpreta un evento del gateway y consulta el estado de entrega de un mensaje)
 │   │       ├── event_dedup_port.py          # IEventDedupPort (claim con TTL y release)
 │   │       ├── gateway_event_queue_port.py  # IGatewayEventQueuePort (encola el evento para el worker)
+│   │       ├── payment_gateway_port.py      # IPaymentGatewayPort (preferencia de Checkout Pro, consulta y búsqueda de pagos, vencer la preferencia)
+│   │       ├── payment_link_repository_port.py # IPaymentLinkRepositoryPort (link de cada cotización; list_pollable y list_active_for_event_dates)
+│   │       ├── payment_notification_queue_port.py # IPaymentNotificationQueuePort (encola el pago avisado por el webhook)
+│   │       ├── mercado_pago_unit_of_work_port.py  # MercadoPagoTransaction y MercadoPagoUnitOfWork (una transacción por paso)
+│   │       ├── quote_client_messages_port.py # IQuoteClientMessagesPort (mensaje al cliente de una cotización en la transacción del pago)
+│   │       ├── payment_notifier_port.py     # IPaymentNotifierPort (sesión del bot y links anulados tras un pago fuera del turno)
+│   │       ├── payment_attention_port.py    # IPaymentAttentionPort (aviso payment.attention_required al encargado)
 │   │       ├── document_source_port.py      # IDocumentSourcePort (lee los bytes de los mensajes DOCUMENT)
 │   │       ├── pdf_port.py               # IPdfGeneratorPort (compilación de contratos)
 │   │       ├── storage_port.py           # IFileStoragePort (guardar imágenes y PDFs)
@@ -88,8 +95,23 @@ app/
 │   │   │   ├── process_gateway_event.py   # Interpreta el evento y registra el aviso de entrega
 │   │   │   ├── errors.py                  # GatewayEventNotQueuedError
 │   │   │   └── retry_message.py
-│   │   ├── payment/
-│   │   │   └── process_advance_payment.py
+│   │   ├── payment/                       # E5 y link de Mercado Pago (spec 10)
+│   │   │   ├── register_advance_payment.py
+│   │   │   ├── register_payment_receipt.py    # Comprobante recibido por el bot (camino manual)
+│   │   │   ├── verify_payment.py
+│   │   │   ├── approve_overbooked_payment.py  # Sobrecupo y conflicto (decisión C6)
+│   │   │   ├── refund_payment.py, audit_payment.py, get_payment.py, get_payment_evidence.py, list_payments.py
+│   │   │   ├── create_payment_link.py         # Preferencia de Checkout Pro con la vigencia de D3
+│   │   │   ├── process_mercado_pago_payment.py # Registro idempotente, validación, evento y mensaje al cliente
+│   │   │   ├── receive_mercado_pago_notification.py # Deduplica y encola el aviso del webhook
+│   │   │   ├── check_mercado_pago_payment.py  # "Ya pagué"
+│   │   │   ├── poll_mercado_pago_payments.py  # Consulta periódica de los links vigentes
+│   │   │   ├── void_conflicting_payment_links.py # Vence los links que el evento nuevo deja en CONFLICT
+│   │   │   ├── quote_client_messages.py       # IQuoteClientMessagesPort sobre el outbox
+│   │   │   └── review_reasons.py
+│   │   ├── bot/
+│   │   │   ├── bot_payments.py                # Link y "ya pagué" compartidos por los dos motores
+│   │   │   └── payment_notifications.py       # BotPaymentNotifier
 │   │   ├── contract/
 │   │   │   ├── build_contract_pdf.py
 │   │   │   └── sign_contract.py
@@ -98,6 +120,9 @@ app/
 │   │   │   └── settle_extra_time.py
 │   │   └── financial/
 │   │       └── get_financial_pnl.py   # US-21: consolidación al consultar
+│   ├── services/
+│   │   ├── audit_service.py
+│   │   └── payment_attention_notifier.py # PaymentAttentionNotifier (evento SSE payment.attention_required)
 │   └── dtos/                             # Data Transfer Objects agnósticos de la capa de aplicación
 │       ├── quote_dto.py
 │       ├── event_dto.py
@@ -118,9 +143,11 @@ app/
 │   │   │   │   └── schemas/              # Pydantic Schemas (Request/Response HTTP)
 │   │   │   ├── webhooks/                 # Controladores de Webhooks
 │   │   │   │   ├── chatwoot_signature.py # Verificación pura de la firma HMAC y la ventana de tiempo
-│   │   │   │   └── chatwoot_webhook.py   # Receptor del webhook de cuenta de Chatwoot (solo red interna)
+│   │   │   │   ├── chatwoot_webhook.py   # Receptor del webhook de cuenta de Chatwoot (solo red interna)
+│   │   │   │   ├── mercado_pago_signature.py # Verificación pura de x-signature (HMAC sobre id, request-id y ts)
+│   │   │   │   └── mercado_pago_webhook.py   # POST /api/v1/webhooks/mercado-pago (público, autenticado por firma)
 │   │   │   └── jobs/                     # Tareas programadas y reintentos (arq, respaldado en Redis)
-│   │   │       └── worker.py             # WorkerSettings: despacho de outbox_messages cada 5 s y trabajo process_gateway_event (avisos de entrega); pendientes: vencimiento de cotizaciones y reconciliación con Chatwoot
+│   │   │       └── worker.py             # WorkerSettings: crons dispatch_outbox, expire_due_quotes y poll_mercado_pago_payments; trabajos process_gateway_event y process_mercado_pago_payment
 │   │   │
 │   │   └── secondary/                    # Adaptadores de Salida (Driven Adapters)
 │   │       ├── persistence/              # Base de Datos Relacional (PostgreSQL)
@@ -132,11 +159,15 @@ app/
 │   │       │   │   ├── event_model.py
 │   │       │   │   ├── outbox_message_model.py
 │   │       │   │   └── quote_model.py        # QuoteModel y QuoteExtraModel
+│   │       │   ├── sqlalchemy_mercado_pago_unit_of_work.py # Una sesión y un commit por bloque
+│   │       │   ├── session_bound_mercado_pago_unit_of_work.py # SAVEPOINT dentro de la transacción del turno del bot
 │   │       │   ├── mappers/              # Transformadores ORM Model <--> Entidad de Dominio
 │   │       │   └── repositories/         # Implementaciones concretas de los repositorios
 │   │       │       ├── sqlalchemy_client_repository.py
 │   │       │       ├── sqlalchemy_event_repository.py
 │   │       │       ├── sqlalchemy_outbox_repository.py   # SqlAlchemyOutboxRepository y SqlAlchemyOutboxTransaction
+│   │       │       ├── sqlalchemy_payment_repository.py  # Incluye insert_if_absent por mp_payment_id y el filtro attention
+│   │       │       ├── sqlalchemy_payment_link_repository.py # IPaymentLinkRepositoryPort sobre quote_payment_links
 │   │       │       └── sqlalchemy_quote_repository.py
 │   │       ├── mobility/                 # Tabla de zonas por distrito y construcción de la tarifa desde la configuración
 │   │       │   ├── district_zones.py
@@ -144,6 +175,11 @@ app/
 │   │       ├── external_services/        # Clientes HTTP hacia APIs de terceros
 │   │       │   ├── fake_route_estimator_adapter.py # Estimador de rutas falso (hasta decidir el proveedor)
 │   │       │   ├── fake_messaging_adapter.py       # Gateway de mensajería falso para E2/E5 y desarrollo
+│   │       │   ├── fake_payment_gateway_adapter.py # IPaymentGatewayPort en memoria (pruebas)
+│   │       │   ├── mercado_pago/         # Adaptador de Mercado Pago Checkout Pro (spec 10)
+│   │       │   │   ├── mercado_pago_client.py      # Cliente HTTP: token, tope total por llamada y clasificación de errores
+│   │       │   │   ├── mercado_pago_payloads.py    # Preferencia, pago y X-Idempotency-Key
+│   │       │   │   └── mercado_pago_adapter.py     # MercadoPagoPaymentGatewayAdapter: IPaymentGatewayPort
 │   │       │   ├── google_maps/          # Adaptador Google Maps Platform (Directions/Distance Matrix)
 │   │       │   │   └── google_maps_adapter.py
 │   │       │   └── chatwoot/             # Adaptador del gateway de mensajería (Application API de Chatwoot)
@@ -159,7 +195,8 @@ app/
 │   │       │   ├── document_source_adapter.py # StorageDocumentSource: IDocumentSourcePort sobre el almacenamiento de documentos
 │   │       │   └── local_storage_adapter.py (o S3StorageAdapter)
 │   │       ├── queue/                    # Cola de eventos del gateway
-│   │       │   └── arq_gateway_event_queue.py # IGatewayEventQueuePort sobre arq
+│   │       │   ├── arq_gateway_event_queue.py # IGatewayEventQueuePort sobre arq
+│   │       │   └── arq_payment_notification_queue.py # IPaymentNotificationQueuePort: trabajo process_mercado_pago_payment
 │   │       └── cache/                    # Adaptador de Redis
 │   │           ├── redis_cache_adapter.py
 │   │           └── redis_event_dedup_adapter.py # IEventDedupPort: SET NX EX / DEL
@@ -238,14 +275,17 @@ Contiene las implementaciones técnicas concretas de los puertos.
 * **Adaptadores Primarios (Controladores):**
   * `quotes_router.py`: Expone endpoints HTTP (`POST /api/v1/quotes`). Recibe payloads validados con Pydantic, invoca al caso de uso correspondiente e inyecta la respuesta serializada.
   * `chatwoot_webhook.py`: Endpoint `POST /api/v1/webhooks/chatwoot`, accesible solo por la red interna. Valida `X-Chatwoot-Signature` (HMAC-SHA256 sobre `"{timestamp}.{raw_body}"`, ventana de 5 minutos; falla cerrada con `401` si no hay secreto), descarta duplicados por `X-Chatwoot-Delivery` (con el resumen de la firma como respaldo), responde `200` y encola el evento en arq (`503` si no se pudo encolar). No interpreta el evento. El trabajo `process_gateway_event` del worker procesa hoy solo los avisos de entrega (`message_updated` salientes, vía `RecordDeliveryStatus`) y registra el resto; el enrutamiento de mensajes entrantes de conversaciones en `pending` hacia el chatbot y la publicación por SSE llegan con sus bloques.
+  * `mercado_pago_webhook.py`: Endpoint `POST /api/v1/webhooks/mercado-pago`, público (el proxy no lo bloquea y no usa JWT). Ver 3.6.
+  * `payments_router.py`: además de E5, `GET /api/v1/payments?attention=true` lista los pagos que necesitan a un encargado (ver 3.6).
   * `conversations_router.py`: Expone `/conversations/*` (bandeja, mensajes, `takeover`, `release`) y el stream SSE (`GET /conversations/stream`) para los roles `ENCARGADO` y `SUPERADMIN`; delega en casos de uso que consultan Chatwoot mediante `IMessagingPort`.
-  * `jobs/worker.py` (`WorkerSettings` de **arq**): adaptador primario de tareas. Ejecuta, como proceso aparte (servicio `worker` de Docker Compose), el despacho y los reintentos de `outbox_messages` cada 5 segundos (hacia Chatwoot, ver 3.5). Quedan pendientes el vencimiento de cotizaciones y el job de reconciliación de mensajes entrantes (cada 5 minutos). US-21 consolida al consultar y no requiere job de reportes. Usa Redis como cola y no contiene lógica de negocio. Ver [ADR-08](04-adr-decisiones-arquitectura.md#adr-08-tareas-programadas-y-reintentos-con-arq).
+  * `jobs/worker.py` (`WorkerSettings` de **arq**): adaptador primario de tareas. Ejecuta, como proceso aparte (servicio `worker` de Docker Compose), el despacho y los reintentos de `outbox_messages` cada 5 segundos (hacia Chatwoot, ver 3.5), el vencimiento de cotizaciones (`expire_due_quotes`, cada minuto) y la consulta de pagos de Mercado Pago (`poll_mercado_pago_payments`, ver 3.6). Queda pendiente el job de reconciliación de mensajes entrantes (cada 5 minutos). US-21 consolida al consultar y no requiere job de reportes. Usa Redis como cola y no contiene lógica de negocio. Ver [ADR-08](04-adr-decisiones-arquitectura.md#adr-08-tareas-programadas-y-reintentos-con-arq).
 * **Adaptadores Secundarios (Infraestructura de soporte):**
   * `SqlAlchemyQuoteRepository`: Implementa la interfaz `IQuoteRepository` usando transacciones de PostgreSQL.
   * `GoogleMapsAdapter`: Implementa `IMapsServicePort` llamando a la API REST de Google Maps con cliente asíncrono `httpx`.
   * `BookingPdfAdapter`: Implementa `IPdfGeneratorPort` renderizando plantillas versionadas a PDF descargable. ReportLab es síncrono y consume CPU, por lo que el adaptador ejecuta el renderizado en el *worker* de arq o en un *threadpool*, nunca en el *event loop* (RNF-01.3).
   * `ChatwootMessagingAdapter`: Implementa `IMessagingPort` sobre la Application API de Chatwoot con cliente asíncrono `httpx` (ver [ADR-10](04-adr-decisiones-arquitectura.md#adr-10-chatwoot-como-gateway-de-mensajería-oculto) y la [especificación del gateway](05-spec-chatwoot-gateway.md)).
   * `PadesSignatureAdapter`: Implementa `SignaturePort` (ver sección 3.4).
+  * `MercadoPagoPaymentGatewayAdapter`: Implementa `IPaymentGatewayPort` sobre la API de Mercado Pago (ver sección 3.6).
 
 ### 3.4 Puerto de Firma Electrónica (`SignaturePort`)
 `SignaturePort` es un **puerto de salida** (*driven port*) que encapsula el sellado del contrato. El caso de uso `sign_contract` valida el enlace y el OTP, y delega el sellado al puerto; el dominio solo conoce el resultado (PDF sellado, SHA-256 y metadatos), nunca la librería criptográfica.
@@ -264,6 +304,20 @@ Los casos de uso no llaman al gateway de mensajería: **encolan** el mensaje en 
 * **Despacho:** un cron de arq cada 5 s invoca `DispatchDueMessages`. El caso de uso reserva el lote con `SELECT … FOR UPDATE SKIP LOCKED` en una transacción corta que adelanta `next_attempt_at` en `OUTBOX_LEASE_SECONDS`, envía fuera de esa transacción y guarda el resultado de cada mensaje en otra transacción corta. La garantía es de entrega al menos una vez.
 * **Errores:** `ServiceWindowClosedError` es permanente (`FAILED` inmediato); `MessagingUnavailableError` (incluidos los 4xx de Chatwoot, también el 422) y cualquier otro error son transitorios. Los registros nunca incluyen el contenido del mensaje.
 * **Adaptador:** `get_messaging_port()` devuelve `ChatwootMessagingAdapter` cuando `CHATWOOT_BASE_URL` está definida y el adaptador falso en caso contrario (solo desarrollo y pruebas: `staging` y `production` exigen Chatwoot al validar la configuración). El worker advierte `worker_using_fake_messaging` solo cuando usa el falso.
+
+### 3.6 Link de pago con Mercado Pago (spec 10)
+El adelanto se cobra con un link de Checkout Pro por cotización. Las notas de implementación y las decisiones tomadas frente a la spec están en [11-notas-implementacion-mercado-pago.md](11-notas-implementacion-mercado-pago.md).
+
+* **Puertos:**
+  * `IPaymentGatewayPort`: `create_preference`, `get_payment`, `search_payments` (por `external_reference`, el id de la cotización) y `expire_preference`. Lanza `PaymentGatewayUnavailableError` (transitorio) o `PaymentGatewayRejectedError` (4xx).
+  * `IPaymentLinkRepositoryPort`: el link de cada cotización en `quote_payment_links` (`add`, `save`, `get_by_quote_id`), los links vigentes que consulta el cron (`list_pollable`) y los que comparten fecha con un evento nuevo (`list_active_for_event_dates`). No confirma la transacción.
+  * `MercadoPagoUnitOfWork`: una transacción por paso; las llamadas a Mercado Pago quedan siempre fuera de ella. `SessionBoundMercadoPagoUnitOfWork` usa un `SAVEPOINT` dentro del turno del bot para que el link, `PAYMENT_STARTED` y el resumen se confirmen juntos.
+* **Adaptador:** `MercadoPagoPaymentGatewayAdapter` con `MercadoPagoClient` (`httpx`). Cada llamada tiene un tope total (`MERCADOPAGO_TIMEOUT_SECONDS`, 6 s) además del de conexión (2 s). Sin `MERCADOPAGO_ACCESS_TOKEN`, o con `MERCADOPAGO_ENABLED=false`, `get_payment_gateway_port()` devuelve `None`, se registra `mercado_pago_disabled` y el bot ofrece solo el camino manual. Las pruebas usan `FakePaymentGatewayAdapter`.
+* **Webhook** `POST /api/v1/webhooks/mercado-pago`: valida `x-signature` (HMAC-SHA256 sobre `id:{data.id};request-id:{x-request-id};ts:{ts};`, ventana de 5 minutos; falla cerrada con `401` si no hay secreto), deduplica por `x-request-id` en Redis (48 h), encola el trabajo `process_mercado_pago_payment` y responde `200` (`RECEIVED` o `IGNORED`), o `503` si no pudo encolar. Límite de 120 solicitudes por minuto. No confía en el cuerpo: el worker consulta el pago en Mercado Pago.
+* **Procesamiento único:** el webhook, el cron y "ya pagué" llaman a `ProcessMercadoPagoPayment(mp_payment_id)`. En una transacción toma el candado global de disponibilidad, inserta el pago con `insert_if_absent` (único por `mp_payment_id`), valida monto, moneda, referencia y `date_approved`, crea el evento con `EnsureQuoteEvent` o deja el pago en revisión con su `manual_review_reason`, y encola en el outbox la respuesta al cliente. Después del commit emite el contrato, vence los links que quedaron en `CONFLICT` y avisa al encargado.
+* **Cron `poll_mercado_pago_payments`:** cada `MERCADOPAGO_POLL_INTERVAL_SECONDS` (60 s por defecto) recorre hasta 50 links `ACTIVE` cuyas cotizaciones están en `PAYMENT_STARTED`, o `EXPIRED` dentro del margen, y busca sus pagos. `unique=True`, un cerrojo del proceso y otro en Redis evitan ciclos simultáneos; tiempo máximo de 300 s. Es el único detector en modo de prueba, donde Mercado Pago no envía notificaciones. `expire_due_quotes` no vence una cotización con link activo hasta `expires_at + MERCADOPAGO_EXPIRY_GRACE_MINUTES`.
+* **`BotPaymentNotifier`** (`IPaymentNotifierPort`): después del commit de un pago que llegó por el webhook o el cron, deja la sesión del bot en el paso correcto y avisa a los clientes cuyos links se anularon. No envía el aviso del pago, que ya salió en la transacción, ni deriva.
+* **`PaymentAttentionNotifier`** (`IPaymentAttentionPort`): publica `payment.attention_required` por el mismo publicador SSE de la bandeja, con `payment_id`, `quote_id`, `reason` y `conversation_id`. Es de mejor esfuerzo y nunca lanza. El indicador persistente es `GET /api/v1/payments?attention=true` (`ENCARGADO` y `SUPERADMIN`).
 
 ---
 

@@ -1,0 +1,190 @@
+# 11. Notas de implementación: link de pago con Mercado Pago
+
+---
+
+Qué se implementó de la [Spec 10](10-spec-e1-link-pago-mercado-pago.md) en la rama `feat/e5-mercado-pago-link`, en qué se apartó del texto y qué falta. Sirve para actualizar la spec y los documentos que cambia (sección 10) cuando se fusione `docs/e1-mercado-pago-spec`. La arquitectura está resumida en [02-backend-arquitectura-hexagonal.md §3.6](02-backend-arquitectura-hexagonal.md#36-link-de-pago-con-mercado-pago-spec-10) y la demo en [07-guia-demo-mercado-pago.md](../05-operaciones/07-guia-demo-mercado-pago.md).
+
+## 1. Contradicciones entre la spec y el código
+
+| # | Qué dice la spec | Qué había en el código | Cómo se resolvió |
+| :--- | :--- | :--- | :--- |
+| C1 | `verify_payment.py` y `approve_overbooked_payment.py` exigen `event_id` (§9, §9.1). | Desde el PR #58 los dos lo aceptan opcional y, si falta, crean el evento con `EnsureQuoteEvent`. | Sin cambio de código. Corregir la spec y la API (sección 10). |
+| C2 | Hace falta un caso de uso y un puerto nuevos para crear el evento desde la cotización (§9.1). | Ya existían `EnsureQuoteEvent` e `IQuoteEventStore` (`lock_quote` toma el candado global y la fila; evento en `AWAITING_SIGNATURE` con id determinista). | Se reutilizaron. `ensure_event` ahora devuelve `QuoteEventResult(event_id, availability)` y recibe `accept`, el conjunto de estados de cupo que admite, para distinguir sobrecupo de conflicto (C6). |
+| C3 | El bot no invoca `RegisterAdvancePayment` y las imágenes llegan como `ATTACHMENT_PLACEHOLDER` (§4.3, §9). | `PaymentReceiptHandler` y `RegisterPaymentReceiptUseCase` ya registraban la captura en los dos motores (`PaymentMethod.UNSPECIFIED`). | Lo nuevo fue activar la espera del pago al enviar el link: paso `BotStep.AWAITING_PAYMENT` en el motor de menús y `payment_started=True` en el agente. |
+| C4 | El CHECK de `payment_method` es `YAPE, PLIN, BANK_TRANSFER, CASH` (§9.1). | La migración 0011 agregó `UNSPECIFIED`. | La 0012 conserva `UNSPECIFIED` y agrega `MERCADO_PAGO`. Su `downgrade` falla si hay pagos `MERCADO_PAGO`. |
+| C5 | Cita líneas de `payment.py` (68, 84-89, 172). | Las líneas cambiaron. | Citar métodos en lugar de líneas: `Payment.verify_by_system`, `Payment.from_mercado_pago`, `Payment.mark_duplicate`. |
+| C6 | `REQUIRES_MANUAL_APPROVAL` y `CONFLICT` terminan en el mismo estado de pago, con aviso distinto (§4.1.6). | `ensure_event` no distinguía el motivo y `ApproveOverbooked` creaba el evento sin revalidar el cupo. | Columna `manual_review_reason` y decisión del equipo (sección 2). |
+| C7 | Un Yape tardío tras un pago con link "queda a criterio del constructor" (§9.1). | Con la cotización `CONVERTED`, `RegisterPaymentReceiptUseCase` fallaba y el turno terminaba derivado por error. | Lanza `QuoteAlreadyConvertedError`: no se registra un segundo adelanto, se borra el archivo, el bot responde que un encargado lo revisará y se avisa con motivo `DUPLICATE`. |
+| C8 | `expire_due_quotes` no vence una cotización con link activo hasta `expires_at` + margen (§4.8). | `has_payment_in_review` ya evitaba vencer cotizaciones con un pago en `PENDING_VERIFICATION` o `REQUIRES_MANUAL_APPROVAL`. | Se agregó el margen y se mantuvo la guarda: cubren casos distintos. |
+| C9 | Al enviar el link la cotización pasa a `PAYMENT_STARTED` sin `PayAdvanceUseCase` (§9.1). | `PayAdvanceUseCase` es idempotente sobre `PAYMENT_STARTED`. | Sin conflicto. Un test comprueba que el camino manual sigue funcionando sobre una cotización con link. |
+| C10 | El aviso al cliente usa `conversation_links.quote_id` (§9.1). | `IConversationLinkRepositoryPort` solo buscaba por conversación. | Método nuevo `find_by_quote_id` (el vínculo más reciente gana). |
+| C11 | — | `02-backend-arquitectura-hexagonal.md` listaba `payment/process_advance_payment.py`, que no existe. | Documento corregido con los archivos reales. |
+
+## 2. Decisión C6: aprobar un pago en conflicto
+
+Cada adelanto en revisión guarda su motivo en `payments.manual_review_reason`: `OVERBOOKED`, `CONFLICT`, `MISMATCH`, `LATE_APPROVAL` o `DUPLICATE`.
+
+Al aprobar con `POST /overrides/payments/{id}/approve-simultaneous`:
+
+- **`OVERBOOKED`, o sin motivo:** se aprueba como hasta ahora, sin revalidar el cupo.
+- **`CONFLICT`, `MISMATCH` y `LATE_APPROVAL`:** se revalida el cupo bajo el candado global de disponibilidad. En los dos últimos el cupo nunca se evaluó.
+  - Si el horario está libre o en sobrecupo, se aprueba.
+  - Si sigue en `CONFLICT`, la aprobación se rechaza con `409 slot-still-in-conflict`, salvo que el encargado envíe `resolution_note` (hasta 1000 caracteres) con la solución acordada con el cliente. La nota queda en la auditoría de la aprobación.
+
+## 3. Modelo de datos (migraciones 0012 y 0013)
+
+**Tabla `quote_payment_links`, en lugar de columnas en `quotes`.** Una cotización tiene a lo sumo un link y el link tiene su propio ciclo de vida (anulado por conflicto, D5), así que se separó en una tabla:
+
+| Columna | Tipo | Notas |
+| :--- | :--- | :--- |
+| `id` | UUID | PK. |
+| `quote_id` | UUID | FK a `quotes`, **única**: no se crea un segundo link para la misma cotización (D4). |
+| `preference_id` | VARCHAR(64) | Id de la preferencia en Mercado Pago, único. |
+| `checkout_url` | TEXT | `init_point` de la preferencia. |
+| `expires_at` | TIMESTAMPTZ | Vigencia calculada según D3. |
+| `status` | VARCHAR(10) | `ACTIVE` o `VOIDED` (`ck_quote_payment_links_status`). |
+| `voided_at` | TIMESTAMPTZ | Obligatorio si y solo si `VOIDED` (`ck_quote_payment_links_voided_at`). |
+| `created_at` | TIMESTAMPTZ | |
+
+Índice `ix_quote_payment_links_status_expires_at` para la consulta periódica. Un link vencido sigue `ACTIVE` hasta que pasa el margen: el vencimiento se lee de `expires_at`.
+
+**Columnas nuevas de `payments`:**
+
+| Columna | Tipo | Notas |
+| :--- | :--- | :--- |
+| `mp_payment_id` | VARCHAR(32) | Id del pago en Mercado Pago. Índice único `uq_payments_mp_payment_id` (idempotencia, §4.9). |
+| `mp_date_approved` | TIMESTAMPTZ | `date_approved` de Mercado Pago, que decide la validez frente a la vigencia del link (§4.8). |
+| `manual_review_reason` | VARCHAR(20) | Motivo de la revisión manual (C6). |
+
+`evidence_path` pasa a admitir nulos. Restricciones:
+
+| CHECK | Regla |
+| :--- | :--- |
+| `ck_payments_payment_method` | `YAPE`, `PLIN`, `BANK_TRANSFER`, `CASH`, `UNSPECIFIED` o `MERCADO_PAGO`. |
+| `ck_payments_evidence_by_method` | `evidence_path` es nulo si y solo si el medio es `MERCADO_PAGO`. |
+| `ck_payments_mp_payment_id_by_method` | `mp_payment_id` existe si y solo si el medio es `MERCADO_PAGO`. |
+| `ck_payments_mercado_pago_advance` | Un pago `MERCADO_PAGO` es `ADVANCE` y tiene `mp_date_approved`. |
+| `ck_payments_manual_review_reason` | Nulo, o un `ADVANCE` con uno de los cinco motivos. |
+
+Un pago de Mercado Pago aprobado con cupo queda `VERIFIED` con `verified_by_user_id` nulo. La migración 0013 agrega la acción de auditoría `MP_PAYMENT_VERIFIED`, registrada sin usuario.
+
+## 4. API
+
+| Método y ruta | Acceso | Comportamiento |
+| :--- | :--- | :--- |
+| `POST /api/v1/webhooks/mercado-pago` | Público, sin JWT; lo autentica la firma | Valida `x-signature` (HMAC-SHA256 sobre `id:{data.id};request-id:{x-request-id};ts:{ts};`, ventana de 5 minutos) y responde `401` si la firma no es válida o no hay secreto configurado. Deduplica por `x-request-id` durante 48 h, encola el trabajo y responde `200` (`RECEIVED`, o `IGNORED` si no es un pago). Responde `503` si no pudo encolar, para que Mercado Pago reintente. Límite de 120 solicitudes por minuto. No confía en el cuerpo: el worker consulta el pago. |
+| `GET /api/v1/payments?attention=true` | `ENCARGADO`, `SUPERADMIN` (otros roles: `403`) | Solo pagos `PENDING_VERIFICATION`, `REQUIRES_MANUAL_APPROVAL` y `REFUND_PENDING`, con `manual_review_reason`. Se combina con los demás filtros. Es el indicador persistente de §4.5. |
+| `PATCH /api/v1/payments/{id}/verify` | Sin cambios | `event_id` opcional (C1). |
+| `POST /api/v1/overrides/payments/{id}/approve-simultaneous` | Sin cambios | `event_id` opcional; `resolution_note` opcional y `409 slot-still-in-conflict` (C6). |
+| `GET /api/v1/payments/{id}/evidence` | Sin cambios | `404` para un pago `MERCADO_PAGO`, que no tiene imagen. |
+
+## 5. Evento `payment.attention_required`
+
+Nuevo valor de `ConversationEventType`. Viaja por el mismo canal SSE que la bandeja (`GET /conversations/stream`, `ENCARGADO` y `SUPERADMIN`):
+
+```json
+{"v": 1, "event": "payment.attention_required",
+ "data": {"payment_id": "…" , "quote_id": "…", "reason": "CONFLICT", "conversation_id": 123}}
+```
+
+`payment_id` y `conversation_id` pueden ser nulos. Motivos (`PaymentAttentionReason`) para los siete casos de §4.5:
+
+| Caso de §4.5 | `reason` | Lo publica |
+| :--- | :--- | :--- |
+| Captura recibida | `RECEIPT_RECEIVED` (`DUPLICATE` si la cotización ya estaba pagada, C7) | El bot |
+| Dijo que pagó y no hay pago | `PAYMENT_NOT_FOUND` | El bot, en cada "ya pagué" sin pago |
+| Sobrecupo | `OVERBOOKED` | `ProcessMercadoPagoPayment` |
+| Conflicto | `CONFLICT` | `ProcessMercadoPagoPayment` |
+| Discrepancia | `MISMATCH` (monto, moneda o referencia) o `LATE_APPROVAL` (`date_approved` posterior al link) | `ProcessMercadoPagoPayment` |
+| Duplicado en `REFUND_PENDING` | `DUPLICATE` | `ProcessMercadoPagoPayment` |
+| Falla del contrato tras un pago aprobado | `CONTRACT_FAILED` | `ProcessMercadoPagoPayment` |
+| Link no creado o vigencia menor de 1 hora | `LINK_FAILED` o `LINK_TOO_SHORT` | El bot |
+
+Se publica después de confirmar y solo desde la llamada que registró el pago: reprocesar el mismo pago no repite el aviso. Un pago en otra moneda o con monto no positivo no se puede registrar y la consulta periódica lo vería cada minuto; se avisa una vez por pago (deduplicación en Redis de 24 h).
+
+## 6. Tiempos
+
+| Valor | Elegido | Motivo |
+| :--- | :--- | :--- |
+| `MERCADOPAGO_TIMEOUT_SECONDS` | 6 s, tope total por llamada | `httpx` limita cada fase por separado; el cliente corta la llamada completa. |
+| `MERCADOPAGO_CONNECT_TIMEOUT_SECONDS` | 2 s | Debe caber en el total (se valida al arrancar). |
+| Trabajo `process_gateway_event` del worker | 60 s (antes 30 s) | Peor turno del agente: 20 s de modelo + "ya pagué" con tres llamadas a Mercado Pago (3 × 6 s) + unos 10 s de base de datos y contrato = 48 s. |
+| Cerrojo del turno del bot (`LOCK_TTL_SECONDS`) | 60 s (antes 30 s) | Dura lo mismo que el trabajo, para que otro mensaje del cliente no entre a mitad del turno. |
+| Cron `poll_mercado_pago_payments` | 300 s de tiempo máximo, lotes de 50, cada 60 s | Deja terminar un lote con Mercado Pago lento; dos cerrojos (proceso y Redis) y `unique=True` evitan ciclos simultáneos. |
+| Margen de `expire_due_quotes` | 5 min | Igual o mayor que el intervalo de consulta (se valida al arrancar). |
+
+Un test verifica que el peor turno quepa en el trabajo y que el cerrojo dure al menos lo mismo.
+
+## 7. Comportamiento que cambia respecto de la spec
+
+- **Los avisos de pago no derivan.** Una captura, un pago en revisión o duplicado y un link no creado publican `payment.attention_required` y el bot sigue en la conversación: en el motor de menús existe el paso `PAYMENT_IN_REVIEW` y el agente guarda `payment_state`. Solo se deriva a un encargado cuando el cliente insiste ("ya pagué" por segunda vez sin pago, US-27, motivo `PAYMENT_RECEIPT`) o pide hablar con uno. Afecta a §4.2 (punto 4), §4.3 (punto 3) y §4.5.
+- **El mensaje al cliente va en la transacción del pago.** "Pago aprobado", "estamos confirmando tu fecha" y el aviso de duplicado se encolan en el outbox en la misma transacción que registra el pago (§4.9). Si el trabajo se corta tras el commit, el mensaje no se pierde. El webhook, el cron y "ya pagué" no lo duplican: un pago ya registrado recibe un recordatorio distinto.
+- **La sesión del bot** vive en Redis y no entra en esa transacción. Se actualiza después del commit (`BotPaymentNotifier`); si eso falla, el siguiente mensaje del cliente la corrige con el estado guardado del adelanto.
+- **Sin credenciales o con la función desactivada** no hay aviso al encargado: es configuración (§8), no una falla.
+
+## 8. Pendientes
+
+- **Casos que solo llegan por SSE.** El indicador persistente (`?attention=true`) cubre los pagos en `PENDING_VERIFICATION`, `REQUIRES_MANUAL_APPROVAL` y `REFUND_PENDING`. No quedan en ningún indicador, si nadie estaba conectado:
+  - `CONTRACT_FAILED`: el pago ya está `VERIFIED`.
+  - `PAYMENT_NOT_FOUND`, `LINK_FAILED` y `LINK_TOO_SHORT`: no hay un pago.
+  - El pago en otra moneda, que no se registra.
+
+  Cubrirlos exige guardarlos en algún lado; §9.1 pide no crear una tabla nueva. **Decisión pendiente del equipo.**
+- **Plantilla `pago_aprobado` de WhatsApp.** Fuera de la ventana de 24 h el aviso del outbox se rechaza como cualquier texto. La plantilla enviada a revisión el 2026-11-11 (§11) sigue sin aprobación confirmada y el aviso aún no la usa.
+- **Aviso de link anulado.** Al cliente cuyo link se anula por conflicto se le avisa después del commit, de mejor esfuerzo; no va en la transacción del pago.
+- **Frontend (otro repositorio):**
+  - Suscriptor del evento `payment.attention_required` e insignia o filtro "pendiente de validar" con `?attention=true`.
+  - Quitar el campo "ID del evento" en `panel-sobrecupo/payments.tsx` y `VerifyPaymentModal.tsx`.
+  - Pedir `resolution_note` al aprobar un pago en conflicto y mostrar el `409`.
+  - `MERCADO_PAGO` en `PaymentMethod`, `PAYMENT_METHODS` y `PAYMENT_METHOD_LABELS`.
+  - Mostrar `mp_payment_id`, `mp_date_approved` y `manual_review_reason` en lugar de la imagen.
+- **Por comprobar en la demo:** `X-Idempotency-Key` al crear la preferencia e `init_point` frente a `sandbox_init_point` ([guía de la demo, sección 6](../05-operaciones/07-guia-demo-mercado-pago.md#6-pendientes-de-comprobar-en-la-demo)).
+
+## 9. Resultados de la demo
+
+Completar tras la demo: idempotencia de la preferencia, link de prueba (`init_point` o `sandbox_init_point`) y rechazo de pagos sobre un link vencido (§11).
+
+## 10. Qué cambiar al fusionar la spec
+
+La rama `docs/e1-mercado-pago-spec` ya actualiza estos seis documentos y deja varios puntos "a definir por el constructor". Lo que sigue es lo que falta sobre esa versión.
+
+**`01-requisitos/01-vision-alcance-y-actores.md`**
+- Sin cambios pendientes: §3.1 y §3.2 ya describen el link y quitan Mercado Pago de "Fuera del alcance".
+
+**`01-requisitos/04-reglas-de-negocio-y-control.md`**
+- RN-09.3: con link, el resumen y el link salen en dos mensajes y no hay botón «Pagar adelanto». El camino manual se pide escribiendo "Yape" o "transferencia", como indica el mensaje del link (§4.3). El botón solo aparece cuando no hay credenciales.
+- Protección del cron: agregar que se mantiene la guarda de pagos en revisión (`PENDING_VERIFICATION` y `REQUIRES_MANUAL_APPROVAL`), además del margen (C8).
+- Sobrecupo pagado con link (punto 7) y punto 5: agregar la regla C6 para aprobar un pago en conflicto (sección 2).
+- Agregar que los avisos de pago no derivan la conversación; solo la insistencia o el pedido del cliente (sección 7).
+
+**`02-arquitectura/08-spec-e1-contrato-cotizacion.md`**
+- Sin cambios pendientes: §6, pregunta 1, ya figura como resuelta por D4.
+
+**`03-datos/02-diccionario-de-datos.md`**
+- Reemplazar la fila "Preferencia y link de pago de Mercado Pago (por definir)" de `quotes` por la tabla `quote_payment_links` (sección 3); `quotes` no tiene columnas nuevas.
+- `payment_method`: el CHECK también incluye `UNSPECIFIED`, que agregó la 0011 (C4).
+- `mp_payment_id`: tipo `VARCHAR(32)`, índice único `uq_payments_mp_payment_id`.
+- Agregar `mp_date_approved` y `manual_review_reason`, con los cinco CHECK de la sección 3 en lugar de "la forma exacta la define el constructor".
+- Acción de auditoría `MP_PAYMENT_VERIFIED`.
+
+**`04-api/01-especificacion-endpoints-rest.md`**
+- Notificaciones: ruta `POST /api/v1/webhooks/mercado-pago`.
+  - Respuestas `200` (`RECEIVED` o `IGNORED`), `401` y `503`.
+  - Deduplicación por `x-request-id` durante 48 h y límite de 120 solicitudes por minuto.
+  - Corregir el orden del punto "Idempotencia": primero se toma el candado de la cotización y después se inserta el pago, para que dos procesos del mismo pago se serialicen.
+- Consulta de pendientes: es `GET /payments?attention=true`, con `PENDING_VERIFICATION`, `REQUIRES_MANUAL_APPROVAL` y `REFUND_PENDING`, y `manual_review_reason` en la respuesta. El aviso "dijo que pagó y no hay pago" no es un pago y no aparece en esta lista; llega solo por SSE (sección 8).
+- Contratos de pago:
+  - `approve-simultaneous` devuelve el evento en `event_created_id`; `verify` lo devuelve en `event_id`.
+  - Agregar `resolution_note` y `409 slot-still-in-conflict` (C6).
+- Pagos `MERCADO_PAGO`: los campos son `mp_payment_id`, `mp_date_approved` y `manual_review_reason`; `GET /payments/{id}/evidence` responde `404`.
+- Agregar el evento SSE `payment.attention_required` y sus motivos (sección 5) al contrato del stream.
+
+**`04-api/02-matriz-rbac-y-seguridad.md`**
+- Reemplazar "ruta a definir por el constructor" por `POST /api/v1/webhooks/mercado-pago` y `GET /payments?attention=true`.
+- Seguridad del webhook: agregar la falla cerrada sin clave secreta (`401`), la deduplicación, el límite de solicitudes y que el proxy no registra `X-Signature` en su log.
+
+**En la propia Spec 10**
+- Corregir C1 a C5, C7, C9 y C10 según la sección 1.
+- Registrar la decisión C6 (sección 2).
+- Reflejar los cambios de comportamiento de la sección 7 en §4.2, §4.3, §4.5 y §4.9.
+- Resolver en §10 lo elegido: tabla `quote_payment_links`, ruta del webhook, intervalo de 60 s con margen de 5 min y tiempos de la sección 6, sin reintento de la creación del link.
