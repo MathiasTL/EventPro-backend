@@ -89,11 +89,8 @@ def test_agent_session_round_trips_and_old_sessions_still_load() -> None:
     assert old is not None and old.manual_instructions_sent is False and old.payment_checks == 0
 
 
-@pytest.mark.parametrize(
-    "reason", ["payment_link_failed", "payment_review", "payment_duplicate", "payment_not_found"]
-)
-def test_payment_handoffs_use_the_payment_reason(reason: str) -> None:
-    assert map_reason(reason) is HandoffReason.PAYMENT_RECEIPT
+def test_the_payment_handoff_uses_the_payment_reason() -> None:
+    assert map_reason("payment_not_found") is HandoffReason.PAYMENT_RECEIPT
 
 
 def test_receipt_summary_takes_a_note() -> None:

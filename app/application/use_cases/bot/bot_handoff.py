@@ -49,10 +49,7 @@ _REASONS = {
     "no_catalog": HandoffReason.BOT_ERROR,
     "llm_after_action": HandoffReason.BOT_ERROR,
     "payment_receipt": HandoffReason.PAYMENT_RECEIPT,
-    # Pagos con Mercado Pago (spec 10): mismo motivo, el detalle va en el resumen.
-    "payment_link_failed": HandoffReason.PAYMENT_RECEIPT,
-    "payment_review": HandoffReason.PAYMENT_RECEIPT,
-    "payment_duplicate": HandoffReason.PAYMENT_RECEIPT,
+    # "Ya pagué" insistente sin pago (spec 10, US-27): mismo motivo, el detalle va en el resumen.
     "payment_not_found": HandoffReason.PAYMENT_RECEIPT,
 }
 
