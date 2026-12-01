@@ -4,6 +4,7 @@ Desde la fase 7 un comprobante no deriva (spec 10, 4.5): el encargado recibe
 ``payment.attention_required`` y el bot sigue en la conversación.
 """
 
+from datetime import date
 from typing import Any
 from uuid import UUID
 
@@ -13,8 +14,13 @@ from structlog.testing import capture_logs
 from app.application.dtos.language_model_dto import LlmReply
 from app.application.dtos.messaging_dto import ConversationStatus, MessageAttachment
 from app.application.use_cases.bot import bot_messages as texts
+from app.application.use_cases.bot.agent_prompt import build_system_prompt
 from app.application.use_cases.bot.bot_handoff import map_reason, receipt_summary
-from app.application.use_cases.bot.payment_receipt import first_receipt_attachment
+from app.application.use_cases.bot.payment_receipt import (
+    RECEIPT_DOWNLOAD_FAILED_NOTE,
+    RECEIPT_STORAGE_FAILED_NOTE,
+    first_receipt_attachment,
+)
 from app.domain.entities.conversation_link import ConversationLink, HandoffReason
 from app.domain.exceptions.messaging_exceptions import MessagingUnavailableError
 from app.domain.exceptions.resource_exceptions import ResourceInUseError
@@ -220,21 +226,59 @@ async def test_an_attachment_that_is_not_an_image_or_pdf_asks_to_resend(
 # --- Fallas ------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("error", [MessagingUnavailableError("caído"), None])
-async def test_an_unavailable_download_still_tells_the_manager_without_a_payment(
+async def _assert_handed_off_without_payment(bot: BotHarness, note: str) -> None:
+    """Nada quedó guardado: se deriva (PAYMENT_RECEIPT, con la nota) y se avisa al encargado."""
+
+    assert bot.register_receipt.registered == []
+    assert bot.storage.stored == {}
+    assert bot.messaging.statuses == [(CONVERSATION_ID, ConversationStatus.HUMAN)]
+    link = _link(bot)
+    assert link.handoff_reason is HandoffReason.PAYMENT_RECEIPT
+    assert link.handoff_summary is not None and link.handoff_summary.endswith(note)
+    assert len(_handoffs(bot)) == 1
+    (notice,) = bot.attention.notices
+    assert notice.reason.value == "RECEIPT_RECEIVED"
+    assert notice.quote_id == _quote_id(bot)
+    assert notice.payment_id is None
+    assert notice.conversation_id == CONVERSATION_ID
+    # La sesión se olvida: la conversación queda en manos de un encargado.
+    assert await bot.sessions.get(CONVERSATION_ID) is None
+
+
+@pytest.mark.parametrize(
+    "error",
+    [MessagingUnavailableError("caído"), None],
+    ids=["MessagingUnavailableError", "ResourceNotFoundError"],
+)
+async def test_a_failed_download_does_not_claim_the_receipt_was_registered(
     paid_bot: BotHarness, error: Exception | None
 ) -> None:
     if error is not None:
         paid_bot.messaging.download_error = error
-    # Con ``None`` el adjunto no existe: ``ResourceNotFoundError``.
+    # Con ``None`` el adjunto no existe en Chatwoot: ``ResourceNotFoundError``.
 
     reply = await paid_bot.say("", attachments=(receipt_attachment(),))
 
-    assert reply == texts.RECEIPT_REGISTERED
-    assert paid_bot.register_receipt.registered == []
-    assert paid_bot.storage.stored == {}
-    # El encargado ve el archivo en la conversación aunque no se haya podido guardar.
-    await _assert_manager_told_and_bot_kept(paid_bot, None)
+    assert reply == texts.RECEIPT_NOT_SAVED
+    assert texts.RECEIPT_REGISTERED not in reply
+    await _assert_handed_off_without_payment(paid_bot, RECEIPT_DOWNLOAD_FAILED_NOTE)
+
+
+async def test_a_storage_failure_does_not_claim_the_receipt_was_registered(
+    paid_bot: BotHarness,
+) -> None:
+    async def broken_store(**_: Any) -> str:
+        raise OSError("disco lleno")
+
+    add_receipt_file(paid_bot)
+    paid_bot.storage.store = broken_store  # type: ignore[method-assign]
+
+    with capture_logs() as logs:
+        reply = await paid_bot.say("", attachments=(receipt_attachment(),))
+
+    assert reply == texts.RECEIPT_NOT_SAVED
+    await _assert_handed_off_without_payment(paid_bot, RECEIPT_STORAGE_FAILED_NOTE)
+    assert any(log["event"] == "bot_receipt_storage_failed" for log in logs)
 
 
 async def test_an_active_advance_is_not_duplicated_but_still_tells_the_manager(
@@ -244,7 +288,9 @@ async def test_an_active_advance_is_not_duplicated_but_still_tells_the_manager(
 
     reply = await _send_receipt(paid_bot)
 
-    assert reply == texts.RECEIPT_REGISTERED
+    # Este archivo no se registró: la respuesta habla del comprobante que ya está en revisión.
+    assert reply == texts.RECEIPT_ALREADY_IN_REVIEW
+    assert texts.RECEIPT_REGISTERED not in reply
     assert paid_bot.register_receipt.registered == []
     assert paid_bot.storage.deleted == ["evidence/receipt-1.png"]
     await _assert_manager_told_and_bot_kept(paid_bot, None)
@@ -305,3 +351,13 @@ def test_the_receipt_summary_extends_or_replaces_the_session_summary() -> None:
 )
 def test_only_images_and_pdfs_are_candidates(attachment: MessageAttachment, accepted: bool) -> None:
     assert (first_receipt_attachment([attachment]) is not None) is accepted
+
+
+def test_the_agent_is_told_not_to_claim_a_receipt_it_did_not_register() -> None:
+    """Fuera del flujo de pago el adjunto llega al modelo: no debe confirmar nada por su cuenta."""
+
+    prompt = build_system_prompt(date(2026, 12, 1))
+    assert "Los comprobantes los registra el sistema, no tú." in prompt
+    assert "nunca digas que recibiste, guardaste o registraste un comprobante" in prompt.replace(
+        "\n", " "
+    )

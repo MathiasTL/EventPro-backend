@@ -69,6 +69,7 @@ from app.application.use_cases.bot.bot_input import (
 )
 from app.application.use_cases.bot.bot_session import BotSession, BotStep, MenuOption
 from app.application.use_cases.bot.payment_receipt import (
+    RECEIPT_HANDOFF_REASON,
     PaymentReceiptHandler,
     ReceiptResult,
     has_attachments,
@@ -241,7 +242,9 @@ class HandleIncomingMessage:
     ) -> GatewayEventOutcome:
         """Comprobante del cliente (ambos motores): lo registra y avisa al encargado (4.5).
 
-        El bot no deriva: responde que el comprobante se recibió y sigue atendiendo.
+        Registrado, el bot no deriva: responde que se recibió y sigue atendiendo. Si no se pudo
+        descargar o guardar, no dice que quedó registrado: deriva a un encargado con el motivo
+        ``PAYMENT_RECEIPT`` (la nota explica qué falló) y también publica el aviso de pago.
         """
 
         receipts = self._receipts
@@ -260,10 +263,25 @@ class HandleIncomingMessage:
                 message, texts.HANDOFF_ERROR, reason="error", summary=awaiting.summary
             )
             return GatewayEventOutcome.APPLIED
+        if result.handoff_note is not None:
+            await self._handoff(
+                message,
+                result.reply,
+                reason=RECEIPT_HANDOFF_REASON,
+                summary=receipt_summary(awaiting.summary, result.handoff_note),
+            )
+            await self._notify_receipt(message, awaiting, result)
+            return GatewayEventOutcome.APPLIED
         await self._reply_alone(message, result.reply)
         session = _after_receipt(awaiting, result)
         session["last_message_id"] = message.external_message_id
         await self._sessions.save(message.conversation_id, session)
+        await self._notify_receipt(message, awaiting, result)
+        return GatewayEventOutcome.APPLIED
+
+    async def _notify_receipt(
+        self, message: IncomingClientMessage, awaiting: "_AwaitingReceipt", result: ReceiptResult
+    ) -> None:
         if result.attention is not None:
             await self._notify_manager(
                 PaymentAttention(
@@ -273,7 +291,6 @@ class HandleIncomingMessage:
                     conversation_id=message.conversation_id,
                 )
             )
-        return GatewayEventOutcome.APPLIED
 
     async def _reconcile(
         self, conversation_id: int, stored: dict[str, Any] | None

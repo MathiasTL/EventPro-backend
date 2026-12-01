@@ -2,9 +2,10 @@
 
 Lo comparten el agente y el motor de menús. Descarga el primer adjunto imagen o PDF, lo guarda
 como evidencia y registra el adelanto en una unidad de trabajo propia; la respuesta y el aviso al
-encargado (4.5) los ejecuta quien llama con el resultado. El bot no deriva: sigue atendiendo
-mientras el encargado valida el comprobante. Los logs llevan identificadores, nunca el contenido
-del archivo ni el texto del cliente.
+encargado (4.5) los ejecuta quien llama con el resultado. Con el comprobante registrado el bot no
+deriva: sigue atendiendo mientras el encargado lo valida. Si no se pudo descargar o guardar, el
+bot no dice que quedó registrado: deriva a un encargado (``handoff_note``) y le avisa. Los logs
+llevan identificadores, nunca el contenido del archivo ni el texto del cliente.
 """
 
 from collections.abc import Sequence
@@ -27,18 +28,28 @@ from app.domain.exceptions.quote_exceptions import QuoteAlreadyConvertedError
 from app.domain.exceptions.resource_exceptions import ResourceInUseError, ResourceNotFoundError
 from app.domain.exceptions.storage_exceptions import EvidenceValidationError
 
+# Motivo interno de la derivación (``map_reason`` lo traduce a ``HandoffReason``).
+RECEIPT_HANDOFF_REASON = "payment_receipt"
 _PDF_CONTENT_TYPE = "application/pdf"
+# Nota de la derivación cuando el comprobante no se pudo guardar (va en el resumen).
+RECEIPT_DOWNLOAD_FAILED_NOTE = "No se pudo descargar el adjunto del comprobante"
+RECEIPT_STORAGE_FAILED_NOTE = "No se pudo guardar el comprobante"
 
 
 @dataclass(frozen=True)
 class ReceiptResult:
-    """``attention`` es ``None`` solo si hay que pedir el comprobante de nuevo."""
+    """``attention`` es ``None`` solo si hay que pedir el comprobante de nuevo.
+
+    Con ``handoff_note`` el comprobante no quedó guardado: quien llama deriva la conversación
+    (motivo ``PAYMENT_RECEIPT``) con esa nota en el resumen.
+    """
 
     reply: str
     attention: PaymentAttentionReason | None = None
     # Estado del pago en que queda la sesión (en revisión o, si ya estaba pagado, aprobado).
     state: PaymentState | None = None
     payment_id: UUID | None = None
+    handoff_note: str | None = None
 
 
 _RECEIVED = PaymentAttentionReason.RECEIPT_RECEIVED
@@ -92,13 +103,13 @@ class PaymentReceiptHandler:
                 message.conversation_id, attachment.attachment_id
             )
         except (MessagingUnavailableError, ResourceNotFoundError) as error:
-            # El encargado ve el archivo en la conversación aunque no se haya podido guardar.
+            # Nada quedó guardado: el encargado revisa el archivo en la conversación.
             log.warning(
                 "bot_receipt_download_failed",
                 conversation_id=message.conversation_id,
                 error_type=type(error).__name__,
             )
-            return ReceiptResult(texts.RECEIPT_REGISTERED, _RECEIVED, PaymentState.IN_REVIEW)
+            return _not_saved(RECEIPT_DOWNLOAD_FAILED_NOTE)
         try:
             evidence_path = await self._storage.store(
                 data=content.data,
@@ -108,6 +119,13 @@ class PaymentReceiptHandler:
         except EvidenceValidationError:
             log.info("bot_receipt_rejected", conversation_id=message.conversation_id)
             return ReceiptResult(texts.RECEIPT_UNREADABLE)
+        except Exception as error:
+            log.error(
+                "bot_receipt_storage_failed",
+                conversation_id=message.conversation_id,
+                error_type=type(error).__name__,
+            )
+            return _not_saved(RECEIPT_STORAGE_FAILED_NOTE)
         try:
             async with self._unit_of_work() as tx:
                 payment_id = await tx.register_receipt.execute(quote_id, evidence_path)
@@ -122,10 +140,11 @@ class PaymentReceiptHandler:
                 PaymentState.APPROVED,
             )
         except ResourceInUseError:
-            # Ya hay un adelanto pendiente: no se duplica y el encargado lo ve igual.
+            # Ya hay un adelanto pendiente: este archivo no se registra (no se duplica) y la
+            # respuesta no dice que lo haya sido; el encargado lo ve en la conversación.
             log.info("bot_receipt_advance_exists", conversation_id=message.conversation_id)
             await self._discard(evidence_path, message.conversation_id)
-            return ReceiptResult(texts.RECEIPT_REGISTERED, _RECEIVED, PaymentState.IN_REVIEW)
+            return ReceiptResult(texts.RECEIPT_ALREADY_IN_REVIEW, _RECEIVED, PaymentState.IN_REVIEW)
         except Exception:
             await self._discard(evidence_path, message.conversation_id)
             raise
@@ -149,3 +168,9 @@ class PaymentReceiptHandler:
                 conversation_id=conversation_id,
                 error_type=type(error).__name__,
             )
+
+
+def _not_saved(note: str) -> ReceiptResult:
+    """El comprobante no quedó guardado: se deriva con ``note`` y se avisa al encargado."""
+
+    return ReceiptResult(texts.RECEIPT_NOT_SAVED, _RECEIVED, handoff_note=note)

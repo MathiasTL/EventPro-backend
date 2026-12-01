@@ -40,6 +40,14 @@ ALREADY_PAID = (
 RECEIPT_REGISTERED = (
     "🧾 Recibimos tu comprobante. Un encargado lo validará y te confirmará la reserva."
 )
+RECEIPT_ALREADY_IN_REVIEW = (
+    "🧾 Ya tenemos un comprobante tuyo en revisión. Un encargado lo validará y verá también el "
+    "archivo que acabas de enviar."
+)
+RECEIPT_NOT_SAVED = (
+    "😕 No pudimos guardar tu comprobante. Un encargado revisará el archivo que enviaste y te "
+    "escribirá por este chat."
+)
 RECEIPT_UNREADABLE = (
     "No pudimos leer el archivo. Envía la captura del comprobante como imagen o PDF (máximo 5 MB)."
 )
