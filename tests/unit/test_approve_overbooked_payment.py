@@ -45,6 +45,7 @@ def _use_case(
 ) -> tuple[ApproveOverbookedPaymentUseCase, AsyncMock, AsyncMock, AsyncMock]:
     payments = AsyncMock()
     payments.get_by_id.return_value = payment
+    payments.find_verified_advance.return_value = None
     audit_port = AsyncMock()
     events = AsyncMock()
     return (
@@ -182,6 +183,7 @@ def test_approve_without_event_id_creates_event_skipping_availability() -> None:
     payment = _payment(PaymentValidationStatus.REQUIRES_MANUAL_APPROVAL)
     payments = AsyncMock()
     payments.get_by_id.return_value = payment
+    payments.find_verified_advance.return_value = None
     created = uuid4()
     provisioner = AsyncMock()
     provisioner.ensure_event.return_value = QuoteEventResult(created, None)

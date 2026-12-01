@@ -233,9 +233,39 @@ def test_duplicate_goes_to_refund_pending_without_event_then_refunded() -> None:
     assert payment.verified_by_user_id is None
 
 
-def test_mark_duplicate_rejects_other_methods() -> None:
-    with pytest.raises(InvalidPaymentStateError, match="Mercado Pago"):
+def test_manual_duplicate_requires_the_deciding_manager() -> None:
+    with pytest.raises(ValidationError, match="encargado"):
         _yape().mark_duplicate()
+
+
+@pytest.mark.parametrize("manual_approval", [False, True])
+def test_manual_duplicate_goes_to_refund_pending_then_refunded(manual_approval: bool) -> None:
+    payment = _yape()
+    if manual_approval:
+        payment.require_manual_approval(ManualReviewReason.OVERBOOKED)
+    user_id = uuid4()
+    payment.mark_duplicate(decided_by_user_id=user_id)
+    assert payment.validation_status is PaymentValidationStatus.REFUND_PENDING
+    assert payment.manual_review_reason is ManualReviewReason.DUPLICATE
+    assert payment.verified_by_user_id == user_id
+    payment.confirm_refund()
+    # Se puede volver a leer de la base: REFUNDED manual con quien decidió.
+    Payment(**{**payment.__dict__})
+    assert payment.validation_status is PaymentValidationStatus.REFUNDED
+
+
+def test_mercado_pago_duplicate_cannot_come_from_manual_approval() -> None:
+    payment = _mp()
+    payment.require_manual_approval(ManualReviewReason.CONFLICT)
+    with pytest.raises(InvalidPaymentStateError, match="pendiente"):
+        payment.mark_duplicate()
+
+
+def test_mark_duplicate_rejects_verified_manual_advance() -> None:
+    payment = _yape()
+    payment.verify(verified_by_user_id=uuid4(), event_id=None, verified_at=datetime.now(UTC))
+    with pytest.raises(InvalidPaymentStateError, match="pendiente"):
+        payment.mark_duplicate(decided_by_user_id=uuid4())
 
 
 def test_mark_duplicate_requires_pending_payment() -> None:

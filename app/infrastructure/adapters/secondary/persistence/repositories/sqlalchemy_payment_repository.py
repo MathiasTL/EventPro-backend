@@ -6,15 +6,19 @@ from uuid import UUID
 
 from sqlalchemy import Select, func, inspect, select
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.dtos.payment_dto import ATTENTION_STATUSES, PaymentFilters
 from app.domain.entities.payment import Payment, PaymentConcept, PaymentValidationStatus
+from app.domain.exceptions.payment_exceptions import AdvanceAlreadyVerifiedError
 from app.infrastructure.adapters.secondary.persistence.mappers.payment_mapper import (
     payment_to_domain,
     payment_to_model,
 )
 from app.infrastructure.adapters.secondary.persistence.models.payment_model import PaymentModel
+
+VERIFIED_ADVANCE_INDEX = "uq_payments_verified_advance"
 
 
 class SqlAlchemyPaymentRepository:
@@ -48,10 +52,16 @@ class SqlAlchemyPaymentRepository:
             existing.manual_review_reason = (
                 payment.manual_review_reason.value if payment.manual_review_reason else None
             )
-        if self._commit_on_save:
-            await self._session.commit()
-        else:
-            await self._session.flush()
+        try:
+            if self._commit_on_save:
+                await self._session.commit()
+            else:
+                await self._session.flush()
+        except IntegrityError as exc:
+            # Dos verificaciones concurrentes sin el candado de la cotización: gana una.
+            if VERIFIED_ADVANCE_INDEX in str(exc.orig):
+                raise AdvanceAlreadyVerifiedError() from exc
+            raise
         return payment
 
     async def get_by_id(self, payment_id: UUID) -> Payment | None:

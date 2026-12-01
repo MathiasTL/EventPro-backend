@@ -58,6 +58,13 @@ class PaymentModel(Base):
         ),
         # 0012 (spec 10): Mercado Pago no lleva imagen y sí id y fecha de aprobación.
         Index("uq_payments_mp_payment_id", "mp_payment_id", unique=True),
+        # 0014: a lo sumo un adelanto VERIFIED por cotización (revisión del PR #64).
+        Index(
+            "uq_payments_verified_advance",
+            "quote_id",
+            unique=True,
+            postgresql_where=text("concept = 'ADVANCE' AND validation_status = 'VERIFIED'"),
+        ),
         CheckConstraint(
             "(payment_method = 'MERCADO_PAGO') = (evidence_path IS NULL)",
             name="ck_payments_evidence_by_method",

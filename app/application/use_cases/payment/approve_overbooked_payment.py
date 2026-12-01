@@ -9,6 +9,9 @@ evaluó: ``MISMATCH`` y ``LATE_APPROVAL``) revalida el cupo bajo el candado de d
 aprobarse. Si sigue en ``CONFLICT`` se rechaza con ``SlotStillInConflictError``, salvo que el
 encargado envíe ``resolution_note`` con la solución acordada con el cliente, que queda en la
 auditoría. El sobrecupo (``OVERBOOKED`` o sin motivo) se aprueba como siempre, sin revalidar.
+
+Ninguna aprobación deja dos adelantos ``VERIFIED`` en la cotización: si ya hay otro, falla con
+``AdvanceAlreadyVerifiedError`` (409) y el encargado rechaza este pago (``REFUND_PENDING``).
 """
 
 from __future__ import annotations
@@ -30,6 +33,9 @@ from app.application.ports.output.quote_event_port import (
     QuoteEventResult,
 )
 from app.application.services.audit_service import AuditService
+from app.application.use_cases.payment.single_verified_advance import (
+    ensure_no_other_verified_advance,
+)
 from app.domain.entities.payment import ManualReviewReason, Payment, PaymentValidationStatus
 from app.domain.exceptions.payment_exceptions import (
     InvalidPaymentStateError,
@@ -92,6 +98,8 @@ class ApproveOverbookedPaymentUseCase:
                 assert event_id is not None
             elif await self._events.get_by_id_for_update(event_id) is None:
                 raise ResourceNotFoundError("Evento no encontrado")
+            # Después de _ensure_event, que toma el candado de la cotización.
+            await ensure_no_other_verified_advance(self._payments, payment)
             if self._contracts is not None:
                 await self._contracts.prepare_payment_event(event_id, payment.quote_id)
             payment.approve_overbooked(

@@ -190,19 +190,31 @@ class Payment:
         self.event_id = event_id
         self.rejection_reason = None
 
-    def mark_duplicate(self) -> None:
-        """Segundo adelanto de Mercado Pago para una cotización ya pagada: se devuelve (9.1).
+    def mark_duplicate(self, *, decided_by_user_id: UUID | None = None) -> None:
+        """Segundo adelanto de una cotización ya pagada: se devuelve (9.1).
 
         No crea ni toca el evento; el encargado lo devuelve a mano y confirma con
-        :meth:`confirm_refund`.
+        :meth:`confirm_refund`. Un pago de Mercado Pago lo marca el sistema al procesarlo; un
+        comprobante manual lo marca el encargado que lo revisa (``decided_by_user_id``), desde
+        la verificación pendiente o la aprobación manual.
         """
 
+        if self.concept is not PaymentConcept.ADVANCE:
+            raise InvalidPaymentStateError("Solo un adelanto se marca duplicado.")
+        allowed: tuple[PaymentValidationStatus, ...] = (
+            PaymentValidationStatus.PENDING_VERIFICATION,
+        )
         if not self.is_mercado_pago:
-            raise InvalidPaymentStateError("Solo un pago de Mercado Pago se marca duplicado.")
-        if self.validation_status is not PaymentValidationStatus.PENDING_VERIFICATION:
+            if decided_by_user_id is None:
+                raise ValidationError("Un comprobante duplicado lo marca un encargado")
+            allowed += (PaymentValidationStatus.REQUIRES_MANUAL_APPROVAL,)
+        if self.validation_status not in allowed:
             raise InvalidPaymentStateError("El adelanto no está pendiente de verificación.")
         self.validation_status = PaymentValidationStatus.REFUND_PENDING
         self.manual_review_reason = ManualReviewReason.DUPLICATE
+        if decided_by_user_id is not None:
+            # REFUNDED exige quién decidió en un pago manual (ver __post_init__).
+            self.verified_by_user_id = decided_by_user_id
 
     def verify(
         self, *, verified_by_user_id: UUID, event_id: UUID | None, verified_at: datetime

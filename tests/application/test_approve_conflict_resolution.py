@@ -60,6 +60,7 @@ def _approval(
     payment = _payment(PaymentValidationStatus.REQUIRES_MANUAL_APPROVAL, reason, quote.id)
     payments = AsyncMock()
     payments.get_by_id.return_value = payment
+    payments.find_verified_advance.return_value = None
     audit_port = AsyncMock()
     contracts = AsyncMock()
     events = FakeQuoteEvents(state)
@@ -189,6 +190,7 @@ def _verify(
     payment = _payment(PaymentValidationStatus.PENDING_VERIFICATION, None, quote.id)
     payments = AsyncMock()
     payments.get_by_id.return_value = payment
+    payments.find_verified_advance.return_value = None
     contracts = AsyncMock()
     return (
         VerifyPaymentUseCase(payments, contracts, FakeQuoteEvents(state)),

@@ -117,7 +117,7 @@ class PaymentPageDTO:
 @dataclass(frozen=True)
 class VerifyPaymentInput:
     payment_id: UUID
-    action: str  # "VERIFIED" | "REJECTED"
+    action: str  # "VERIFIED" | "REJECTED" | "DUPLICATE"
     verified_by_user_id: UUID
     event_id: UUID | None = None
     rejection_reason: str | None = None

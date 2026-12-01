@@ -11,7 +11,9 @@ c. ``insert_if_absent``: si el ``mp_payment_id`` ya estaba registrado, termina s
 d. Monto, moneda y fecha de aprobación se comparan con el adelanto y la vigencia del link; ante
    cualquier diferencia el pago queda en revisión manual (``MISMATCH`` o ``LATE_APPROVAL``).
 e. Si la cotización ya tiene un adelanto verificado o está ``CONVERTED``, es un duplicado y queda
-   en ``REFUND_PENDING`` sin evento.
+   en ``REFUND_PENDING`` sin evento. Si un encargado verifica otro adelanto a la vez sin tomar el
+   candado de la cotización (``event_id`` explícito), el índice único de adelantos verificados
+   rechaza este; la transacción se repite una vez y el pago queda como duplicado.
 f. Una cotización ``EXPIRED`` no se reabre (D4): el pago va a revisión manual.
 g. Con cupo ``AVAILABLE`` el sistema verifica el pago y crea el evento; con sobrecupo o
    ``CONFLICT`` el pago queda en revisión manual con su motivo.
@@ -51,6 +53,7 @@ from app.application.use_cases.payment.void_conflicting_payment_links import (
 from app.core.logging import get_logger
 from app.domain.entities.payment import ManualReviewReason, Payment, PaymentValidationStatus
 from app.domain.entities.quote import Quote, QuoteStatus
+from app.domain.exceptions.payment_exceptions import AdvanceAlreadyVerifiedError
 from app.domain.exceptions.payment_gateway_exceptions import (
     PaymentGatewayRejectedError,
     PaymentGatewayUnavailableError,
@@ -140,6 +143,18 @@ class ProcessMercadoPagoPayment:
         return outcome
 
     async def _record(self, remote: GatewayPayment, quote_id: UUID) -> ProcessOutcome:
+        try:
+            return await self._record_once(remote, quote_id)
+        except AdvanceAlreadyVerifiedError:
+            # Otro adelanto ganó la verificación: al repetir, (e) lo ve y marca el duplicado.
+            get_logger("mercado_pago").info(
+                "mercado_pago_payment_lost_verification_race",
+                mp_payment_id=remote.mp_payment_id,
+                quote_id=str(quote_id),
+            )
+            return await self._record_once(remote, quote_id)
+
+    async def _record_once(self, remote: GatewayPayment, quote_id: UUID) -> ProcessOutcome:
         async with self._unit_of_work() as tx:
             outcome = await self._register(tx, remote, quote_id)
             return await _tell_client(tx, outcome)

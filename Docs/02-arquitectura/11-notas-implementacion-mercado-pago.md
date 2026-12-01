@@ -19,6 +19,7 @@ Qué se implementó de la [Spec 10](10-spec-e1-link-pago-mercado-pago.md) en la 
 | C9 | Al enviar el link la cotización pasa a `PAYMENT_STARTED` sin `PayAdvanceUseCase` (§9.1). | `PayAdvanceUseCase` es idempotente sobre `PAYMENT_STARTED`. | Sin conflicto. Un test comprueba que el camino manual sigue funcionando sobre una cotización con link. |
 | C10 | El aviso al cliente usa `conversation_links.quote_id` (§9.1). | `IConversationLinkRepositoryPort` solo buscaba por conversación. | Método nuevo `find_by_quote_id` (el vínculo más reciente gana). |
 | C11 | — | `02-backend-arquitectura-hexagonal.md` listaba `payment/process_advance_payment.py`, que no existe. | Documento corregido con los archivos reales. |
+| C12 | §9.1 trata el pago duplicado solo cuando el segundo es de Mercado Pago. | Con un Yape en `PENDING_VERIFICATION` y luego un pago con link aprobado, verificar el Yape reutilizaba el evento (`ensure_event`) y dejaba dos adelantos `VERIFIED` (revisión del PR #64). | Regla y migración 0014 (sección 3): toda ruta que verifica o aprueba un adelanto falla con `409 advance-already-verified` si ya hay otro verificado. El encargado marca el que sobra como `DUPLICATE` o lo rechaza. |
 
 ## 2. Decisión C6: aprobar un pago en conflicto
 
@@ -31,7 +32,7 @@ Al aprobar con `POST /overrides/payments/{id}/approve-simultaneous`:
   - Si el horario está libre o en sobrecupo, se aprueba.
   - Si sigue en `CONFLICT`, la aprobación se rechaza con `409 slot-still-in-conflict`, salvo que el encargado envíe `resolution_note` (hasta 1000 caracteres) con la solución acordada con el cliente. La nota queda en la auditoría de la aprobación.
 
-## 3. Modelo de datos (migraciones 0012 y 0013)
+## 3. Modelo de datos (migraciones 0012, 0013 y 0014)
 
 **Tabla `quote_payment_links`, en lugar de columnas en `quotes`.** Una cotización tiene a lo sumo un link y el link tiene su propio ciclo de vida (anulado por conflicto, D5), así que se separó en una tabla:
 
@@ -68,14 +69,16 @@ Al aprobar con `POST /overrides/payments/{id}/approve-simultaneous`:
 
 Un pago de Mercado Pago aprobado con cupo queda `VERIFIED` con `verified_by_user_id` nulo. La migración 0013 agrega la acción de auditoría `MP_PAYMENT_VERIFIED`, registrada sin usuario.
 
+**Un solo adelanto `VERIFIED` por cotización (C12).** La migración 0014 crea el índice único parcial `uq_payments_verified_advance` sobre `payments(quote_id)` `WHERE concept = 'ADVANCE' AND validation_status = 'VERIFIED'`. Antes de crearlo comprueba que no haya duplicados y, si los hay, falla con las cotizaciones afectadas. Su `downgrade` borra el índice. En la aplicación, `VerifyPayment`, `ApproveOverbooked` (sobrecupo, conflicto con `resolution_note` o `event_id` explícito) y la confirmación manual revisan la regla bajo el candado de la cotización cuando lo toman. El índice resuelve la carrera sin candado (`event_id` explícito): el repositorio traduce la violación a `AdvanceAlreadyVerifiedError`. `ProcessMercadoPagoPayment` ya marcaba el pago como duplicado cuando había un adelanto verificado. Si pierde esa carrera, repite la transacción una vez y el pago queda como duplicado.
+
 ## 4. API
 
 | Método y ruta | Acceso | Comportamiento |
 | :--- | :--- | :--- |
 | `POST /api/v1/webhooks/mercado-pago` | Público, sin JWT; lo autentica la firma | Valida `x-signature` (HMAC-SHA256 sobre `id:{data.id};request-id:{x-request-id};ts:{ts};`, ventana de 5 minutos) y responde `401` si la firma no es válida o no hay secreto configurado. Deduplica por `x-request-id` durante 48 h, encola el trabajo y responde `200` (`RECEIVED`, o `IGNORED` si no es un pago). Responde `503` si no pudo encolar, para que Mercado Pago reintente. Límite de 120 solicitudes por minuto. No confía en el cuerpo: el worker consulta el pago. |
 | `GET /api/v1/payments?attention=true` | `ENCARGADO`, `SUPERADMIN` (otros roles: `403`) | Solo pagos `PENDING_VERIFICATION`, `REQUIRES_MANUAL_APPROVAL` y `REFUND_PENDING`, con `manual_review_reason`. Se combina con los demás filtros. Es el indicador persistente de §4.5. |
-| `PATCH /api/v1/payments/{id}/verify` | Sin cambios | `event_id` opcional (C1). |
-| `POST /api/v1/overrides/payments/{id}/approve-simultaneous` | Sin cambios | `event_id` opcional; `resolution_note` opcional y `409 slot-still-in-conflict` (C6). |
+| `PATCH /api/v1/payments/{id}/verify` | Sin cambios | `event_id` opcional (C1). `409 advance-already-verified` si la cotización ya tiene otro adelanto verificado. Nuevo `status: "DUPLICATE"`: con otro adelanto verificado, pasa a `REFUND_PENDING` con motivo `DUPLICATE` y queda registrado el encargado que decidió; sin otro verificado responde `409`. Luego se devuelve con `PATCH /payments/{id}/refund` (C12). |
+| `POST /api/v1/overrides/payments/{id}/approve-simultaneous` | Sin cambios | `event_id` opcional; `resolution_note` opcional y `409 slot-still-in-conflict` (C6). `APPROVE` responde `409 advance-already-verified` si ya hay otro adelanto verificado; `REJECT` lo lleva a `REFUND_PENDING` como siempre (C12). |
 | `GET /api/v1/payments/{id}/evidence` | Sin cambios | `404` para un pago `MERCADO_PAGO`, que no tiene imagen. |
 
 ## 5. Evento `payment.attention_required`
@@ -136,6 +139,7 @@ Un test verifica que el peor turno quepa en el trabajo y que el cerrojo dure al 
   - Suscriptor del evento `payment.attention_required` e insignia o filtro "pendiente de validar" con `?attention=true`.
   - Quitar el campo "ID del evento" en `panel-sobrecupo/payments.tsx` y `VerifyPaymentModal.tsx`.
   - Pedir `resolution_note` al aprobar un pago en conflicto y mostrar el `409`.
+  - Acción «Marcar como duplicado» (`status: "DUPLICATE"`) en `VerifyPaymentModal.tsx` y mensaje para el `409 advance-already-verified` (C12).
   - `MERCADO_PAGO` en `PaymentMethod`, `PAYMENT_METHODS` y `PAYMENT_METHOD_LABELS`.
   - Mostrar `mp_payment_id`, `mp_date_approved` y `manual_review_reason` en lugar de la imagen.
 - **Por comprobar en la demo:** `X-Idempotency-Key` al crear la preferencia e `init_point` frente a `sandbox_init_point` ([guía de la demo, sección 6](../05-operaciones/07-guia-demo-mercado-pago.md#6-pendientes-de-comprobar-en-la-demo)).
@@ -166,6 +170,7 @@ La rama `docs/e1-mercado-pago-spec` ya actualiza estos seis documentos y deja va
 - `mp_payment_id`: tipo `VARCHAR(32)`, índice único `uq_payments_mp_payment_id`.
 - Agregar `mp_date_approved` y `manual_review_reason`, con los cinco CHECK de la sección 3 en lugar de "la forma exacta la define el constructor".
 - Acción de auditoría `MP_PAYMENT_VERIFIED`.
+- Índice único parcial `uq_payments_verified_advance`: a lo sumo un adelanto `VERIFIED` por cotización (C12).
 
 **`04-api/01-especificacion-endpoints-rest.md`**
 - Notificaciones: ruta `POST /api/v1/webhooks/mercado-pago`.
@@ -176,6 +181,7 @@ La rama `docs/e1-mercado-pago-spec` ya actualiza estos seis documentos y deja va
 - Contratos de pago:
   - `approve-simultaneous` devuelve el evento en `event_created_id`; `verify` lo devuelve en `event_id`.
   - Agregar `resolution_note` y `409 slot-still-in-conflict` (C6).
+  - Agregar `409 advance-already-verified` a verificar, aprobar y confirmar la reserva manual, y `status: "DUPLICATE"` en verificar (C12).
 - Pagos `MERCADO_PAGO`: los campos son `mp_payment_id`, `mp_date_approved` y `manual_review_reason`; `GET /payments/{id}/evidence` responde `404`.
 - Agregar el evento SSE `payment.attention_required` y sus motivos (sección 5) al contrato del stream.
 
@@ -184,7 +190,7 @@ La rama `docs/e1-mercado-pago-spec` ya actualiza estos seis documentos y deja va
 - Seguridad del webhook: agregar la falla cerrada sin clave secreta (`401`), la deduplicación, el límite de solicitudes y que el proxy no registra `X-Signature` en su log.
 
 **En la propia Spec 10**
-- Corregir C1 a C5, C7, C9 y C10 según la sección 1.
+- Corregir C1 a C5, C7, C9, C10 y C12 según la sección 1.
 - Registrar la decisión C6 (sección 2).
 - Reflejar los cambios de comportamiento de la sección 7 en §4.2, §4.3, §4.5 y §4.9.
 - Resolver en §10 lo elegido: tabla `quote_payment_links`, ruta del webhook, intervalo de 60 s con margen de 5 min y tiempos de la sección 6, sin reintento de la creación del link.

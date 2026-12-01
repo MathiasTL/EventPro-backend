@@ -23,6 +23,7 @@ from app.domain.entities.payment import (
     PaymentValidationStatus,
 )
 from app.domain.entities.quote import Quote, QuoteExtraLine, QuoteSource, QuoteStatus
+from app.domain.exceptions.payment_exceptions import AdvanceAlreadyVerifiedError
 from app.domain.exceptions.resource_exceptions import (
     ResourceInUseError,
     ResourceNotFoundError,
@@ -46,6 +47,9 @@ from app.infrastructure.adapters.secondary.persistence.repositories import (
 )
 from app.infrastructure.adapters.secondary.persistence.repositories.sqlalchemy_client_repository import (  # noqa: E501
     SqlAlchemyClientRepository,
+)
+from app.infrastructure.adapters.secondary.persistence.repositories.sqlalchemy_payment_repository import (  # noqa: E501
+    SqlAlchemyPaymentRepository,
 )
 from app.infrastructure.adapters.secondary.persistence.repositories.sqlalchemy_quote_repository import (  # noqa: E501
     SqlAlchemyQuoteRepository,
@@ -324,6 +328,12 @@ class SqlAlchemyManualBookingStore:
         *,
         draft: bool = False,
     ) -> ManualBooking:
+        # Un solo adelanto VERIFIED por cotización (el índice único lo respalda).
+        verified = await SqlAlchemyPaymentRepository(
+            self._session, commit_on_save=False
+        ).find_verified_advance(booking.quote_id)
+        if verified is not None and verified.id != booking.payment_id:
+            raise AdvanceAlreadyVerifiedError()
         await add_event_with_reservations(
             self._session,
             event_id=event_id,

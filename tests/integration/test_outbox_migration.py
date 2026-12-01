@@ -101,7 +101,10 @@ def test_revision_chain_is_linear_from_0003() -> None:
     audit_revision = script.get_revision("0013_mp_payment_audit_action")
     assert audit_revision is not None
     assert audit_revision.down_revision == "0012_mercado_pago_link"
-    assert script.get_heads() == ["0013_mp_payment_audit_action"]
+    single_advance_revision = script.get_revision("0014_single_verified_advance")
+    assert single_advance_revision is not None
+    assert single_advance_revision.down_revision == "0013_mp_payment_audit_action"
+    assert script.get_heads() == ["0014_single_verified_advance"]
 
 
 def test_upgrade_adds_columns_and_default_and_downgrade_restores_them(database_url: str) -> None:

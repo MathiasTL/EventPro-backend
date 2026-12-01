@@ -71,7 +71,12 @@ class PaymentPageResponse(BaseModel):
 
 
 class PaymentVerifyRequest(BaseModel):
-    status: Literal["VERIFIED", "REJECTED"]
+    status: Literal["VERIFIED", "REJECTED", "DUPLICATE"] = Field(
+        description=(
+            "DUPLICATE: la cotización ya tiene otro adelanto verificado; el pago pasa a "
+            "REFUND_PENDING (motivo DUPLICATE) para devolverlo con PATCH /payments/{id}/refund."
+        )
+    )
     rejection_reason: str | None = None
     event_id: UUID | None = Field(
         default=None,
