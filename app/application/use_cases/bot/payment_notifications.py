@@ -10,6 +10,12 @@ cliente siga desde ahí:
 - ``MANUAL_REVIEW``: el motor de menús pasa a ``PAYMENT_IN_REVIEW``; el bot no deriva (4.5).
 - Links anulados por conflicto (4.4): el aviso de que el horario ya no está, con opciones.
 
+Con ``PAYMENT_ATTENTION_HANDOFF`` en true, un pago que necesita al encargado (en revisión por
+sobrecupo, conflicto o discrepancia, duplicado, o aprobado sin contrato) deriva la conversación
+en lugar de mover la sesión: se olvida la sesión, la conversación pasa a una persona en Chatwoot
+y se registra la derivación (``PAYMENT_RECEIPT``, con la nota del motivo). El cliente ya recibió
+su mensaje por el outbox, así que no se le envía otro.
+
 Si este paso se pierde (el trabajo se corta después del commit), el siguiente mensaje del
 cliente corrige la sesión con el estado guardado del adelanto (``HandleIncomingMessage``). Un
 ``ALREADY_PROCESSED`` no hace nada. La conversación sale de ``conversation_links.quote_id``
@@ -22,13 +28,24 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from app.application.dtos.language_model_dto import LlmMessage, LlmRole
+from app.application.dtos.messaging_dto import ConversationStatus
+from app.application.dtos.payment_attention_dto import (
+    PaymentAttentionReason,
+    attention_for_review,
+)
 from app.application.dtos.payment_process_dto import ProcessOutcome, ProcessStatus
 from app.application.ports.output.bot_unit_of_work_port import BotUnitOfWork
 from app.application.ports.output.cache_lock_port import ICacheLockPort
 from app.application.ports.output.conversation_session_port import IConversationSessionPort
+from app.application.ports.output.messaging_port import IMessagingPort
 from app.application.use_cases.bot import bot_messages as texts
 from app.application.use_cases.bot import bot_payments as payments
 from app.application.use_cases.bot.agent_session import AgentSession, trim_history
+from app.application.use_cases.bot.bot_handoff import (
+    BotHandoffRecorder,
+    receipt_summary,
+    stored_session_summary,
+)
 from app.application.use_cases.bot.bot_session import BotSession, BotStep, MenuOption
 from app.core.logging import get_logger
 from app.domain.value_objects.outbox import MessageType
@@ -62,16 +79,27 @@ class BotPaymentNotifier:
         unit_of_work: BotUnitOfWork,
         sessions: IConversationSessionPort,
         lock: ICacheLockPort | None = None,
+        messaging: IMessagingPort | None = None,
+        handoffs: BotHandoffRecorder | None = None,
+        payment_handoff: bool = False,
     ) -> None:
         self._unit_of_work = unit_of_work
         self._sessions = sessions
         self._lock = lock
+        self._messaging = messaging
+        self._handoffs = handoffs
+        # PAYMENT_ATTENTION_HANDOFF: un pago que necesita al encargado deriva la conversación.
+        self._payment_handoff = payment_handoff and messaging is not None
 
     async def notify_outcome(self, outcome: ProcessOutcome) -> None:
         # Solo lo que este procesamiento registró (con su pago guardado) mueve la sesión.
         if outcome.quote_id is not None and outcome.payment_id is not None:
-            await self._safely(outcome.quote_id, self._payer_notice, outcome)
+            action = self._handoff if self._needs_handoff(outcome) else self._payer_notice
+            await self._safely(outcome.quote_id, action, outcome)
         await self.notify_voided_links(outcome.voided_quote_ids)
+
+    def _needs_handoff(self, outcome: ProcessOutcome) -> bool:
+        return self._payment_handoff and _attention_reason(outcome) is not None
 
     async def notify_voided_links(self, quote_ids: Sequence[UUID]) -> None:
         for quote_id in quote_ids:
@@ -131,6 +159,35 @@ class BotPaymentNotifier:
             changed=updated is not None,
         )
 
+    async def _handoff(
+        self, target: _Target, quote_id: UUID, outcome: ProcessOutcome | None
+    ) -> None:
+        """Deriva a un encargado como en develop; el mensaje al cliente ya salió por el outbox."""
+
+        assert outcome is not None and self._messaging is not None
+        reason = _attention_reason(outcome)
+        assert reason is not None
+        stored = await self._sessions.get(target.conversation_id)
+        summary = receipt_summary(stored_session_summary(stored), payments.attention_note(reason))
+        await self._sessions.clear(target.conversation_id)
+        log = get_logger("bot").bind(conversation_id=target.conversation_id, reason=reason)
+        try:
+            await self._messaging.set_conversation_status(
+                target.conversation_id, ConversationStatus.HUMAN
+            )
+        except Exception as error:
+            # Como en el turno del bot: sin el cambio en Chatwoot no se registra la derivación.
+            log.error("payment_handoff_status_failed", error_type=type(error).__name__)
+            return
+        if self._handoffs is not None:
+            await self._handoffs.record(
+                target.conversation_id,
+                target.phone,
+                reason=payments.PAYMENT_HANDOFF_REASON,
+                summary=summary,
+            )
+        log.info("payment_handoff_requested")
+
     async def _voided_notice(
         self, target: _Target, quote_id: UUID, outcome: ProcessOutcome | None
     ) -> None:
@@ -168,3 +225,15 @@ class BotPaymentNotifier:
             await tx.enqueue_message.execute(
                 recipient=target.phone, message_type=MessageType.TEXT, payload={"body": text}
             )
+
+
+def _attention_reason(outcome: ProcessOutcome) -> PaymentAttentionReason | None:
+    """Motivo del aviso al encargado para un pago procesado fuera del turno; ``None`` si no hay."""
+
+    if outcome.status is ProcessStatus.MANUAL_REVIEW:
+        return attention_for_review(outcome.review_reason)
+    if outcome.status is ProcessStatus.DUPLICATE:
+        return PaymentAttentionReason.DUPLICATE
+    if outcome.status is ProcessStatus.VERIFIED and not outcome.contract_issued:
+        return PaymentAttentionReason.CONTRACT_FAILED
+    return None

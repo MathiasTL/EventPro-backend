@@ -120,6 +120,10 @@ class Settings(BaseSettings):
     mercadopago_expiry_grace_minutes: int = Field(default=5, gt=0)
     # Vigencia mínima para crear un link (D3, sección 9.1).
     mercadopago_min_link_minutes: int = Field(default=60, gt=0)
+    # Avisos de pago al encargado (4.5). Con true, cada aviso también deriva la conversación a una
+    # persona (motivo PAYMENT_RECEIPT), como en develop, porque el panel aún no escucha
+    # payment.attention_required. Con false solo se publica el aviso SSE y el bot sigue atendiendo.
+    payment_attention_handoff: bool = True
 
     # --- Almacenamiento de comprobantes/evidencias (E5) ---
     storage_backend: str = "local"

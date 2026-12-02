@@ -657,6 +657,9 @@ def get_payment_notifier() -> IPaymentNotifierPort:
         unit_of_work=get_bot_unit_of_work(),
         sessions=get_conversation_session_port(),
         lock=get_bot_lock(),
+        messaging=get_messaging_port(),
+        handoffs=get_bot_handoff_recorder(),
+        payment_handoff=get_settings().payment_attention_handoff,
     )
 
 
@@ -1575,6 +1578,7 @@ def get_conversation_agent() -> ConversationAgent | None:
         model=get_language_model_port(),
         clock=get_clock_port(),
         attention=get_payment_attention_notifier(),
+        payment_handoff=get_settings().payment_attention_handoff,
     )
 
 
@@ -1594,6 +1598,7 @@ def get_handle_incoming_message_use_case() -> HandleIncomingMessage:
         ),
         handoffs=get_bot_handoff_recorder(),
         attention=get_payment_attention_notifier(),
+        payment_handoff=get_settings().payment_attention_handoff,
     )
 
 

@@ -162,6 +162,7 @@ class HandleIncomingMessage:
         handoffs: BotHandoffRecorder | None = None,
         receipts: PaymentReceiptHandler | None = None,
         attention: IPaymentAttentionPort | None = None,
+        payment_handoff: bool = False,
     ) -> None:
         self._unit_of_work = unit_of_work
         self._sessions = sessions
@@ -172,6 +173,8 @@ class HandleIncomingMessage:
         self._handoffs = handoffs
         self._receipts = receipts
         self._attention = attention
+        # PAYMENT_ATTENTION_HANDOFF: los avisos de pago también derivan a un encargado.
+        self._payment_handoff = payment_handoff
 
     async def execute(self, message: IncomingClientMessage) -> GatewayEventOutcome:
         """``APPLIED`` si el bot respondió; ``IGNORED`` si no le tocaba o ya lo había hecho."""
@@ -242,9 +245,10 @@ class HandleIncomingMessage:
     ) -> GatewayEventOutcome:
         """Comprobante del cliente (ambos motores): lo registra y avisa al encargado (4.5).
 
-        Registrado, el bot no deriva: responde que se recibió y sigue atendiendo. Si no se pudo
-        descargar o guardar, no dice que quedó registrado: deriva a un encargado con el motivo
-        ``PAYMENT_RECEIPT`` (la nota explica qué falló) y también publica el aviso de pago.
+        Con ``PAYMENT_ATTENTION_HANDOFF`` el comprobante deriva a un encargado como en develop
+        (motivo ``PAYMENT_RECEIPT``); sin la bandera el bot responde y sigue atendiendo. Si no se
+        pudo descargar o guardar, nunca dice que quedó registrado y siempre deriva, con una nota
+        que explica qué falló. En todos los casos se publica el aviso de pago.
         """
 
         receipts = self._receipts
@@ -263,12 +267,15 @@ class HandleIncomingMessage:
                 message, texts.HANDOFF_ERROR, reason="error", summary=awaiting.summary
             )
             return GatewayEventOutcome.APPLIED
-        if result.handoff_note is not None:
+        note = result.handoff_note
+        if note is None and self._payment_handoff and result.attention is not None:
+            note = payments.attention_note(result.attention)
+        if note is not None:
             await self._handoff(
                 message,
                 result.reply,
                 reason=RECEIPT_HANDOFF_REASON,
-                summary=receipt_summary(awaiting.summary, result.handoff_note),
+                summary=receipt_summary(awaiting.summary, note),
             )
             await self._notify_receipt(message, awaiting, result)
             return GatewayEventOutcome.APPLIED
@@ -744,7 +751,14 @@ class HandleIncomingMessage:
         manual = await turn.tx.pay_advance.execute(quote.quote_id)
         session.options = []
         session.step = BotStep.PAID
-        turn.notify_manager(payments.link_attention(result.reason), quote.quote_id)
+        attention = payments.link_attention(result.reason)
+        turn.notify_manager(attention, quote.quote_id)
+        if self._payment_handoff:
+            turn.handoff = _PendingHandoff(
+                texts.PAYMENT_ATTENTION_HANDOFF,
+                payments.PAYMENT_HANDOFF_REASON,
+                payments.attention_note(attention),
+            )
         return f"{texts.PAYMENT_LINK_UNAVAILABLE}\n\n{texts.payment_instructions(manual)}"
 
     async def _on_confirm(self, turn: _Turn) -> str:
@@ -824,6 +838,11 @@ class HandleIncomingMessage:
                 if state is payments.PaymentState.APPROVED
                 else BotStep.PAYMENT_IN_REVIEW
             )
+            note = payments.check_handoff_note(result) if self._payment_handoff else None
+            if note is not None:
+                turn.handoff = _PendingHandoff(
+                    texts.PAYMENT_ATTENTION_HANDOFF, payments.PAYMENT_HANDOFF_REASON, note
+                )
             return payments.check_reply(result) or ""
         if renew and result.quote_expired:
             return await self._renew_quote(turn)

@@ -106,13 +106,15 @@ class ConversationAgent:
         clock: IClockPort,
         turn_budget_seconds: float = TURN_BUDGET_SECONDS,
         attention: IPaymentAttentionPort | None = None,
+        payment_handoff: bool = False,
     ) -> None:
         self._unit_of_work = unit_of_work
         self._model = model
         self._clock = clock
         self._turn_budget_seconds = turn_budget_seconds
-        # Avisos al encargado (spec 10, 4.5): el bot sigue en la conversación.
+        # Avisos al encargado (spec 10, 4.5). Con PAYMENT_ATTENTION_HANDOFF también derivan.
         self._attention = attention
+        self._payment_handoff = payment_handoff
 
     async def run_turn(
         self, session: AgentSession, message: IncomingClientMessage
@@ -339,9 +341,18 @@ class ConversationAgent:
         if link.needs_manager:
             # Sin link: ya se enviaron los datos de Yape o transferencia y el encargado lo sabe.
             result["manual_instructions_sent_to_client"] = True
-            await self._notify_manager(
-                payments.link_attention(link.reason), quote.quote_id, message
-            )
+            attention = payments.link_attention(link.reason)
+            await self._notify_manager(attention, quote.quote_id, message)
+            if self._payment_handoff:
+                return _ToolOutcome(
+                    result,
+                    changed_state=True,
+                    handoff=AgentHandoff(
+                        payments.PAYMENT_HANDOFF_REASON,
+                        texts.PAYMENT_ATTENTION_HANDOFF,
+                        note=payments.attention_note(attention),
+                    ),
+                )
         return _ToolOutcome(result, changed_state=True)
 
     async def _check_catalog(self, tx: BotTransaction, data: "_QuoteData") -> BotSession:
@@ -427,7 +438,8 @@ class ConversationAgent:
         """ "Ya pagué" (4.2): busca el pago en Mercado Pago y envía la respuesta determinista.
 
         Un pago registrado en esta comprobación ya dejó su aviso en el outbox; el bot no lo
-        repite. Un pago en revisión o duplicado no deriva: el encargado recibe el aviso.
+        repite. Un pago en revisión o duplicado avisa al encargado y, con PAYMENT_ATTENTION_HANDOFF,
+        también deriva.
         """
 
         if session.quote_id is None:
@@ -442,6 +454,15 @@ class ConversationAgent:
             reply = payments.check_reply(result)
             if reply:
                 await self._reply(message, reply)
+            note = payments.check_handoff_note(result) if self._payment_handoff else None
+            if note is not None:
+                return _ToolOutcome(
+                    {"ok": True, "status": result.status.value, "message_sent_to_client": True},
+                    changed_state=True,
+                    handoff=AgentHandoff(
+                        payments.PAYMENT_HANDOFF_REASON, texts.PAYMENT_ATTENTION_HANDOFF, note=note
+                    ),
+                )
             return _ToolOutcome(
                 {"ok": True, "status": result.status.value, "message_sent_to_client": True},
                 changed_state=True,

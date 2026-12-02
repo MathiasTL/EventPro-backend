@@ -3,10 +3,12 @@
 El agente y el motor de menús comparten estas piezas: crear el link en la transacción del turno,
 comprobar el pago, la respuesta que corresponde y el estado del pago en la sesión.
 
-Los avisos de pago no sacan al bot de la conversación (4.5): el encargado recibe el aviso
-``payment.attention_required`` y el bot sigue respondiendo. Solo se deriva cuando el cliente
-insiste ("ya pagué" por segunda vez sin pago, US-27) o pide hablar con un encargado; esa
-derivación usa el motivo ``PAYMENT_RECEIPT`` con el detalle en la nota del resumen.
+Cada aviso de pago publica ``payment.attention_required`` (4.5). Con
+``PAYMENT_ATTENTION_HANDOFF`` en true (por defecto, mientras el panel no escuche ese evento)
+también deriva la conversación a un encargado, como en develop: motivo ``PAYMENT_RECEIPT`` y el
+detalle en la nota del resumen (``attention_note``). Con false el bot sigue respondiendo y solo
+se deriva cuando el cliente insiste ("ya pagué" por segunda vez sin pago, US-27) o pide hablar
+con un encargado.
 """
 
 from enum import StrEnum
@@ -31,6 +33,33 @@ from app.domain.entities.payment import PaymentValidationStatus
 MAX_PAYMENT_CHECKS = 2
 
 PAYMENT_NOT_FOUND_NOTE = "El cliente dice que pagó y no hay pago en Mercado Pago"
+
+# Motivo interno de las derivaciones por pago (``map_reason`` lo traduce a ``PAYMENT_RECEIPT``).
+PAYMENT_HANDOFF_REASON = "payment_receipt"
+
+# Nota del resumen de la derivación según el aviso; la del comprobante es la de develop.
+_ATTENTION_NOTES = {
+    PaymentAttentionReason.RECEIPT_RECEIVED: "Comprobante de pago recibido",
+    PaymentAttentionReason.PAYMENT_NOT_FOUND: PAYMENT_NOT_FOUND_NOTE,
+    PaymentAttentionReason.OVERBOOKED: "Pago con link en revisión: sobrecupo",
+    PaymentAttentionReason.CONFLICT: "Pago con link en revisión: conflicto de horario",
+    PaymentAttentionReason.MISMATCH: (
+        "Pago con link en revisión: monto, moneda o referencia distintos"
+    ),
+    PaymentAttentionReason.LATE_APPROVAL: (
+        "Pago con link en revisión: aprobado después del vencimiento del link"
+    ),
+    PaymentAttentionReason.DUPLICATE: "Segundo pago de un adelanto ya pagado (posible cobro doble)",
+    PaymentAttentionReason.CONTRACT_FAILED: "Pago aprobado, pero no se pudo emitir el contrato",
+    PaymentAttentionReason.LINK_FAILED: (
+        "No se pudo crear el link de pago; se enviaron los datos de Yape o transferencia"
+    ),
+    PaymentAttentionReason.LINK_TOO_SHORT: (
+        "El link quedaba vigente menos de 1 hora; se enviaron los datos de Yape o transferencia"
+    ),
+}
+# "Ya pagué" con un pago con link que este turno registró en revisión o como duplicado.
+CHECK_IN_REVIEW_NOTE = "Pago con link en revisión (sobrecupo, conflicto o discrepancia)"
 
 
 class PaymentState(StrEnum):
@@ -60,6 +89,28 @@ def link_attention(reason: NoLinkReason | None) -> PaymentAttentionReason:
     if reason is NoLinkReason.VALIDITY_TOO_SHORT:
         return PaymentAttentionReason.LINK_TOO_SHORT
     return PaymentAttentionReason.LINK_FAILED
+
+
+def attention_note(reason: PaymentAttentionReason) -> str:
+    """Detalle del aviso para el resumen de la derivación."""
+
+    return _ATTENTION_NOTES[reason]
+
+
+def check_handoff_note(result: PaymentCheckResult) -> str | None:
+    """Nota de la derivación tras un "ya pagué" que registró un pago para revisar; o ``None``.
+
+    Un pago que ya estaba registrado (``repeated``) no deriva otra vez: ya se avisó al
+    registrarlo.
+    """
+
+    if result.repeated:
+        return None
+    if result.status is PaymentCheckStatus.CONFIRMING:
+        return CHECK_IN_REVIEW_NOTE
+    if result.status is PaymentCheckStatus.DUPLICATE:
+        return attention_note(PaymentAttentionReason.DUPLICATE)
+    return None
 
 
 def check_reply(result: PaymentCheckResult) -> str | None:

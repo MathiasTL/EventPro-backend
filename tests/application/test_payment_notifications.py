@@ -1,7 +1,8 @@
 """BotPaymentNotifier: la sesión del bot cuando el pago llega por webhook o cron (fases 6 y 7).
 
 El mensaje al pagador ya salió en la transacción del pago; el notificador solo deja la sesión en
-el paso correcto y avisa a los clientes de los links anulados. Nunca deriva.
+el paso correcto y avisa a los clientes de los links anulados. Sin PAYMENT_ATTENTION_HANDOFF
+nunca deriva (con la bandera: ``test_payment_attention_handoff.py``).
 """
 
 from datetime import UTC, datetime

@@ -40,6 +40,8 @@ ALREADY_PAID = (
 RECEIPT_REGISTERED = (
     "🧾 Recibimos tu comprobante. Un encargado lo validará y te confirmará la reserva."
 )
+# Derivación por un aviso de pago (PAYMENT_ATTENTION_HANDOFF en true).
+PAYMENT_ATTENTION_HANDOFF = "👤 Un encargado revisará tu pago y continuará contigo por este chat."
 RECEIPT_ALREADY_IN_REVIEW = (
     "🧾 Ya tenemos un comprobante tuyo en revisión. Un encargado lo validará y verá también el "
     "archivo que acabas de enviar."

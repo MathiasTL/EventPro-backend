@@ -2,6 +2,7 @@
 
 Desde la fase 7 los avisos de pago no derivan: el encargado recibe ``payment.attention_required``
 y el bot sigue. Solo la insistencia ("ya pagué" dos veces sin pago) o pedir un encargado derivan.
+Aquí PAYMENT_ATTENTION_HANDOFF es false (con true: ``test_payment_attention_handoff``).
 """
 
 import json

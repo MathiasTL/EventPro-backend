@@ -369,6 +369,7 @@ class BotHarness:
         model: ILanguageModelPort | None = None,
         turn_budget_seconds: float = 20.0,
         payments: bool = False,
+        payment_handoff: bool = False,
     ) -> None:
         self.outbox = InMemoryOutboxStore()
         self.quotes = FakeQuoteStore()
@@ -414,12 +415,14 @@ class BotHarness:
                 storage=self.storage,
             ),
             attention=self.attention,
+            payment_handoff=payment_handoff,
             agent=ConversationAgent(
                 unit_of_work=self._unit_of_work,
                 model=model,
                 clock=self.clock,
                 turn_budget_seconds=turn_budget_seconds,
                 attention=self.attention,
+                payment_handoff=payment_handoff,
             )
             if model is not None
             else None,
