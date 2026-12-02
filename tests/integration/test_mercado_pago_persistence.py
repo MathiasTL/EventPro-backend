@@ -279,6 +279,64 @@ def test_payment_links_repository(database_url: str) -> None:
     _with_engine(database_url, exercise)
 
 
+def test_list_pollable_includes_voided_links_within_the_margin(database_url: str) -> None:
+    """Punto 1 del PR #64: Mercado Pago puede cobrar un link anulado antes de aplicar su
+    vencimiento, así que la consulta periódica también recorre los ``VOIDED`` hasta
+    ``expires_at`` + margen, siempre que la cotización siga en ``PAYMENT_STARTED`` o ``EXPIRED``.
+    """
+    command.upgrade(_config(database_url), "head")
+    now = datetime(2026, 12, 1, 18, 0, tzinfo=UTC)
+    grace = timedelta(minutes=5)
+    # (estado del link, vencimiento respecto de now, estado de la cotización, ¿se consulta?)
+    cases = {
+        "active-open": (PaymentLinkStatus.ACTIVE, timedelta(hours=1), "PAYMENT_STARTED", True),
+        "voided-open": (PaymentLinkStatus.VOIDED, timedelta(hours=1), "PAYMENT_STARTED", True),
+        "voided-margin": (PaymentLinkStatus.VOIDED, -timedelta(minutes=2), "PAYMENT_STARTED", True),
+        "voided-expired": (PaymentLinkStatus.VOIDED, -timedelta(minutes=2), "EXPIRED", True),
+        "voided-late": (PaymentLinkStatus.VOIDED, -timedelta(minutes=10), "PAYMENT_STARTED", False),
+        "active-late": (PaymentLinkStatus.ACTIVE, -timedelta(minutes=10), "PAYMENT_STARTED", False),
+        "voided-converted": (PaymentLinkStatus.VOIDED, timedelta(hours=1), "CONVERTED", False),
+        "voided-cancelled": (PaymentLinkStatus.VOIDED, timedelta(hours=1), "CANCELLED", False),
+    }
+
+    async def exercise(engine: AsyncEngine) -> None:
+        quote_ids = {name: uuid4() for name in cases}
+        await insert_quotes(engine, quote_ids.values())
+        links: dict[str, PaymentLink] = {}
+        async with engine.begin() as connection:
+            for name, (_, _, quote_status, _) in cases.items():
+                await connection.execute(
+                    text("UPDATE quotes SET status = :status WHERE id = :id"),
+                    {"status": quote_status, "id": quote_ids[name]},
+                )
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        async with factory() as session, session.begin():
+            repo = SqlAlchemyPaymentLinkRepository(session)
+            for name, (status, offset, _, _) in cases.items():
+                link = _link(quote_ids[name], f"pref-{name}")
+                link.expires_at = now + offset
+                if status is PaymentLinkStatus.VOIDED:
+                    link.void(now - timedelta(hours=1))
+                await repo.add(link)
+                links[name] = link
+
+        async with factory() as session:
+            repo = SqlAlchemyPaymentLinkRepository(session)
+            pollable = await repo.list_pollable(now=now, grace=grace, limit=50)
+            expected = {links[name].id for name, case in cases.items() if case[3]}
+            assert {link.id for link in pollable} == expected
+            by_id = {link.id: link for link in pollable}
+            assert by_id[links["voided-margin"].id].status is PaymentLinkStatus.VOIDED
+
+            # La paginación del cron también excluye los VOIDED ya consultados en el ciclo.
+            rest = await repo.list_pollable(
+                now=now, grace=grace, limit=50, exclude=[links["voided-margin"].id]
+            )
+            assert {link.id for link in rest} == expected - {links["voided-margin"].id}
+
+    _with_engine(database_url, exercise)
+
+
 def test_orm_metadata_matches_migrated_schema(database_url: str) -> None:
     command.upgrade(_config(database_url), "head")
 
