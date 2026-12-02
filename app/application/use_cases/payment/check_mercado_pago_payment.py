@@ -59,7 +59,7 @@ class CheckMercadoPagoPayment:
     async def execute(self, quote_id: UUID) -> PaymentCheckResult:
         log = get_logger("mercado_pago").bind(quote_id=str(quote_id))
         if self._gateway is None:
-            return await self._not_found(quote_id, PaymentCheckStatus.NOT_FOUND)
+            return PaymentCheckResult(PaymentCheckStatus.GATEWAY_DISABLED)
         try:
             payments = await self._gateway.search_payments(str(quote_id))
         except (PaymentGatewayUnavailableError, PaymentGatewayRejectedError) as error:

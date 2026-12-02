@@ -39,7 +39,6 @@ from tests.mercado_pago_support import make_quote
         "ya yapeé",
         "transferí hace un rato",
         "ya deposité",
-        "ya cancelé el adelanto",
     ],
 )
 def test_already_paid_variants(text: str) -> None:
@@ -48,7 +47,17 @@ def test_already_paid_variants(text: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "text", ["quiero pagar", "¿cómo pago?", "ya pago mañana", "pagar adelanto", "hola", ""]
+    "text",
+    [
+        "quiero pagar",
+        "¿cómo pago?",
+        "ya pago mañana",
+        "pagar adelanto",
+        "hola",
+        "",
+        # "Cancelé" también es anular la reserva: no cuenta como pago.
+        "ya cancelé el adelanto",
+    ],
 )
 def test_not_a_payment_notice(text: str) -> None:
     assert not says_already_paid(normalize(text))

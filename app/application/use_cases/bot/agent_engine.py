@@ -33,6 +33,7 @@ from app.application.dtos.language_model_dto import (
     LlmToolCall,
 )
 from app.application.dtos.payment_attention_dto import PaymentAttention, PaymentAttentionReason
+from app.application.dtos.payment_link_dto import PaymentCheckStatus
 from app.application.dtos.quote_dto import ClientInput, CreateQuoteInput, QuoteExtraInput
 from app.application.ports.output.bot_unit_of_work_port import BotTransaction, BotUnitOfWork
 from app.application.ports.output.clock_port import IClockPort
@@ -447,6 +448,12 @@ class ConversationAgent:
         # La comprobación abre sus propias transacciones; el turno solo aporta el puerto.
         async with self._unit_of_work() as tx:
             result = await payments.check(tx, UUID(session.quote_id))
+        if result.status is PaymentCheckStatus.GATEWAY_DISABLED:
+            # Sin Mercado Pago no hay dónde buscar el pago: la respuesta de develop.
+            await self._reply(message, texts.ALREADY_PAID)
+            return _ToolOutcome(
+                {"ok": True, "status": result.status.value, "message_sent_to_client": True}
+            )
         state = payments.state_for(result.status)
         if state is not None:
             session.payment_checks = 0

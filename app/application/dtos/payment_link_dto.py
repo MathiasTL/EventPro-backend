@@ -50,6 +50,9 @@ class PaymentCheckStatus(StrEnum):
     NOT_FOUND = "NOT_FOUND"
     # Mercado Pago no respondió: para el cliente es como si aún no se reflejara.
     UNAVAILABLE = "UNAVAILABLE"
+    # Sin pasarela (desactivada o sin credenciales): no hay dónde buscar; el bot responde como
+    # en develop (``ALREADY_PAID``), sin contar el intento ni avisar al encargado.
+    GATEWAY_DISABLED = "GATEWAY_DISABLED"
 
 
 @dataclass(frozen=True)

@@ -167,13 +167,13 @@ async def test_a_failure_while_processing_is_unavailable() -> None:
     gateway.get_payment = original  # type: ignore[method-assign]
 
 
-async def test_without_gateway_nothing_is_found() -> None:
+async def test_without_gateway_the_check_says_it_is_disabled() -> None:
     uow = InMemoryMercadoPagoUnitOfWork()
     quote = uow.add_quote(make_quote())
     check = CheckMercadoPagoPayment(
         None, ProcessMercadoPagoPayment(None, uow, FixedClock()), uow, FixedClock()
     )
-    assert (await check.execute(quote.id)).status is PaymentCheckStatus.NOT_FOUND
+    assert await check.execute(quote.id) == PaymentCheckResult(PaymentCheckStatus.GATEWAY_DISABLED)
 
 
 async def test_wrong_amount_is_confirming_not_approved() -> None:

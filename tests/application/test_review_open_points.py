@@ -1,8 +1,8 @@
 """Puntos de la revisión del PR #64 que Mathias dejó sin verificar.
 
-Cada prueba reproduce un punto; el 1 y el 3 ya están corregidos. Las marcadas ``xfail(strict=True)``
-confirman un problema real: fallan hoy y, cuando se corrija, pasarán y ``strict`` obligará a
-quitar la marca. Los puntos 4 y 5 se reproducen sobre PostgreSQL en
+Cada prueba reproduce un punto; el 1, el 3 y el 7 ya están corregidos. Las marcadas
+``xfail(strict=True)`` confirman un problema real: fallan hoy y, cuando se corrija, pasarán y
+``strict`` obligará a quitar la marca. Los puntos 4 y 5 se reproducen sobre PostgreSQL en
 ``tests/integration/test_review_open_points.py``.
 """
 
@@ -417,22 +417,82 @@ def test_6_the_api_accepts_resolution_note_and_rejects_unknown_fields() -> None:
 # --- 7. "Ya pagué" -----------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Punto 7: con Mercado Pago desactivado 'ya pagué' responde PAYMENT_NOT_REFLECTED (y a "
-    "la segunda deriva); en develop respondía ALREADY_PAID.",
-)
 async def test_7_without_mercado_pago_already_paid_answers_as_in_develop() -> None:
     bot = BotHarness()  # sin link de pago: Mercado Pago desactivado
     await bot.run(*HAPPY_PATH, "1")
 
+    # Como en develop: ni "no se refleja", ni aviso al encargado, ni derivación a la segunda.
     assert await bot.say("ya pagué") == texts.ALREADY_PAID
+    assert await bot.say("ya pagué") == texts.ALREADY_PAID
+    assert bot.attention.notices == []
+    assert bot.messaging.statuses == []
+    stored = BotSession.from_dict(await bot.sessions.get(CONVERSATION_ID) or {})
+    assert stored is not None and stored.step is BotStep.PAID and stored.payment_checks == 0
 
 
-@pytest.mark.xfail(strict=True, reason="Punto 7: la expresión de 'ya pagué' ignora la negación.")
+async def test_7_the_agent_without_mercado_pago_answers_as_in_develop() -> None:
+    model = ScriptedLanguageModel(
+        [
+            call("create_quote", **QUOTE_ARGS),
+            say("Te envío los datos de pago."),
+            call("check_payment"),
+            say("Quedo atento."),
+        ]
+    )
+    bot = BotHarness(model=model)  # sin Mercado Pago
+    await bot.say("sí, confirmo")
+
+    reply = await bot.say("ya pagué")
+
+    assert texts.ALREADY_PAID in reply
+    assert texts.PAYMENT_NOT_REFLECTED not in reply
+    assert bot.attention.notices == []
+    assert bot.messaging.statuses == []
+    agent = AgentSession.from_dict(await bot.sessions.get(CONVERSATION_ID) or {})
+    assert agent is not None and agent.payment_checks == 0 and agent.payment_state is None
+
+
 @pytest.mark.parametrize(
     "text",
-    ["todavía no he pagado", "aún no pagué", "cancelé la reserva"],
+    [
+        "ya pagué",
+        "Listo, pagué",
+        "ya pagamos el adelanto",
+        "ya está pagado",
+        "ya hice el pago",
+        "hicimos la transferencia",
+        "ya realicé el depósito",
+        "ya transferí",
+        "ya yapeé",
+        "deposité hace un rato",
+        "ya está el pago",
+        "no, ya pagué",
+        "ya pagué pero no me llegó la confirmación",
+        "ya pagué, no pude enviar la captura",
+    ],
+)
+def test_7_already_paid_phrases_are_recognized(text: str) -> None:
+    assert says_already_paid(normalize(text)) is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "todavía no he pagado",
+        "Aún no pagué",
+        "no he pagado",
+        "no pude pagar",
+        "no pudimos pagar todavía",
+        "todavía no hice el pago",
+        "no está pagado",
+        "nunca pagué nada",
+        "no lo he pagado aún",
+        "cancelé la reserva",
+        "cancelamos el evento",
+        "ya pago mañana",
+        "voy a pagar con el link",
+        "¿cómo pago?",
+    ],
 )
 def test_7_negations_and_other_meanings_are_not_an_already_paid(text: str) -> None:
     assert says_already_paid(normalize(text)) is False

@@ -81,7 +81,7 @@ async def create_link(tx: BotTransaction, quote_id: UUID) -> PaymentLinkResult:
 
 async def check(tx: BotTransaction, quote_id: UUID) -> PaymentCheckResult:
     if tx.check_payment is None:
-        return PaymentCheckResult(PaymentCheckStatus.NOT_FOUND)
+        return PaymentCheckResult(PaymentCheckStatus.GATEWAY_DISABLED)
     return await tx.check_payment.execute(quote_id)
 
 

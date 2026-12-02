@@ -33,6 +33,7 @@ from app.application.dtos.gateway_event_dto import GatewayEventOutcome, Incoming
 from app.application.dtos.language_model_dto import LlmMessage, LlmRole
 from app.application.dtos.messaging_dto import ConversationStatus
 from app.application.dtos.payment_attention_dto import PaymentAttention, PaymentAttentionReason
+from app.application.dtos.payment_link_dto import PaymentCheckStatus
 from app.application.dtos.quote_dto import ClientInput, CreateQuoteInput, QuoteExtraInput
 from app.application.ports.output.bot_unit_of_work_port import BotTransaction, BotUnitOfWork
 from app.application.ports.output.cache_lock_port import ICacheLockPort
@@ -833,6 +834,9 @@ class HandleIncomingMessage:
 
         session = turn.session
         result = await payments.check(turn.tx, UUID(_text(session.quote_id)))
+        if result.status is PaymentCheckStatus.GATEWAY_DISABLED:
+            # Sin Mercado Pago no hay dónde buscar el pago: la respuesta de develop.
+            return texts.ALREADY_PAID
         state = payments.state_for(result.status)
         if state is not None:
             session.payment_checks = 0

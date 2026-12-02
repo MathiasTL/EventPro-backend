@@ -135,6 +135,8 @@ Un test verifica que el peor turno quepa en el trabajo y que el cerrojo dure al 
 - **El mensaje al cliente va en la transacción del pago.** "Pago aprobado", "estamos confirmando tu fecha" y el aviso de duplicado se encolan en el outbox en la misma transacción que registra el pago (§4.9). Si el trabajo se corta tras el commit, el mensaje no se pierde. El webhook, el cron y "ya pagué" no lo duplican: un pago ya registrado recibe un recordatorio distinto.
 - **La sesión del bot** vive en Redis y no entra en esa transacción. Se actualiza después del commit (`BotPaymentNotifier`); si eso falla, el siguiente mensaje del cliente la corrige con el estado guardado del adelanto.
 - **Sin credenciales o con la función desactivada** no hay aviso al encargado: es configuración (§8), no una falla.
+- **"Ya pagué" sin pasarela (revisión del PR #64).** Sin Mercado Pago no hay dónde buscar el pago: la comprobación devuelve `GATEWAY_DISABLED` y los dos motores responden lo mismo que develop (`ALREADY_PAID`, enviar la captura). No cuentan el intento, no avisan al encargado y no derivan a la segunda vez.
+- **Qué cuenta como "ya pagué".** Una negación a una o dos palabras del verbo lo descarta ("aún no pagué", "todavía no he pagado", "no hice el pago", "no está pagado"); "no pude pagar" nunca contó. "Cancelé" y "cancelamos" ya no cuentan, porque también significan anular la reserva. Los casos positivos y negativos están en `tests/application/test_review_open_points.py`.
 
 ## 8. Pendientes
 
