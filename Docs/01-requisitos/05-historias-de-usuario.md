@@ -108,15 +108,21 @@ Las presentes **Historias de Usuario (US)** complementan la especificación de r
 * **Prioridad:** Must have | **Estimación:** 2 SP
 * **Narrativa:**
   * **Como** cliente,
-  * **Quiero** recibir en el chat un mensaje claro con el detalle de lo cotizado, el adelanto requerido y un botón para pagar,
+  * **Quiero** recibir en el chat un mensaje claro con el detalle de lo cotizado, el adelanto requerido y una forma de pagarlo,
   * **Para** tomar una decisión informada y proceder con el pago cuando esté listo.
 * **Criterios de Aceptación:**
   * **Dado que** el sistema finalizó el cálculo,
   * **Cuando** se despacha la cotización,
-  * **Entonces** el cliente recibe en WhatsApp el desglose detallado de ítems y totales, el plazo para pagar el adelanto (`ADVANCE_DEADLINE_HOURS`, por defecto 24 horas), una advertencia de que la fecha y el horario solo quedan asegurados cuando el adelanto es validado, y un botón «Pagar adelanto». El mensaje **no incluye** datos de Yape, Plin ni cuentas bancarias, y la cotización queda en estado `SENT`.
-  * **Dado que** el cliente pulsa «Pagar adelanto» y han transcurrido más de `AVAILABILITY_RECHECK_MINUTES` minutos (por defecto 60) desde el envío,
+  * **Entonces** el cliente recibe en WhatsApp el desglose detallado de ítems y totales, el plazo para pagar el adelanto (`ADVANCE_DEADLINE_HOURS`, por defecto 24 horas), y una advertencia de que la fecha y el horario solo quedan asegurados cuando el adelanto es validado. El mensaje **no incluye** datos de Yape, Plin ni cuentas bancarias.
+  * **Dado que** Mercado Pago está habilitado,
+  * **Cuando** se despacha la cotización,
+  * **Entonces** el cliente recibe, en un segundo mensaje, el link de pago por el monto del adelanto con su fecha y hora de vencimiento en hora de Lima, sin botón «Pagar adelanto», con la indicación de escribir "Yape" o "transferencia" para pagar por el camino manual, y la cotización pasa a `PAYMENT_STARTED`. Si el link no se puede crear o su vigencia sería menor de 1 hora, el cliente recibe directamente los datos del camino manual y se avisa al encargado.
+  * **Dado que** Mercado Pago está desactivado o sin credenciales,
+  * **Cuando** se despacha la cotización,
+  * **Entonces** el resumen incluye un botón «Pagar adelanto» y la cotización queda en estado `SENT`.
+  * **Dado que** el cliente pide el camino manual (pulsa «Pagar adelanto» o, con link, escribe "Yape" o "transferencia") y han transcurrido más de `AVAILABILITY_RECHECK_MINUTES` minutos (por defecto 60) desde el envío,
   * **Cuando** el bot revalida la disponibilidad,
-  * **Entonces** si hay cupo muestra los datos de Yape, Plin o cuenta bancaria y la cotización pasa a `PAYMENT_STARTED`; si no hay cupo ofrece otra fecha u horario o derivar a un encargado, sin revelar datos de pago.
+  * **Entonces** si hay cupo muestra los datos de Yape, Plin o cuenta bancaria y la cotización pasa a `PAYMENT_STARTED` si aún estaba en `SENT`; si no hay cupo ofrece otra fecha u horario o derivar a un encargado, sin revelar datos de pago.
   * **Dado que** transcurre `ADVANCE_DEADLINE_HOURS` sin que se reciba un comprobante,
   * **Cuando** vence el plazo,
   * **Entonces** la cotización pasa a `EXPIRED` y no retiene cupo.

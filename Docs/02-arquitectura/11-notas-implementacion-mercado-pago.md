@@ -191,11 +191,12 @@ La Spec 10 y los documentos del PR #44 ya están en develop. En este PR se actua
 | `03-datos/02-diccionario-de-datos.md` | Tabla `quote_payment_links` (sección 2.24, con `last_polled_at`); `quotes` no tiene columnas nuevas. En `payments`: tipos reales de `mp_payment_id`, `mp_date_approved` y `manual_review_reason`, los cinco CHECK, `evidence_path` nulo e índice `uq_payments_verified_advance`. Acción `MP_PAYMENT_VERIFIED`. Sin "Por definir". |
 | `04-api/01-especificacion-endpoints-rest.md` | `POST /webhooks/mercado-pago` con firma, ventana, deduplicación, límite y respuestas `200`, `401`, `429` y `503`; orden de idempotencia corregido (candado antes de insertar). `GET /payments?attention=true`, campos de Mercado Pago, `approvable` y `approvable_reason`. En verificar: `DUPLICATE`, `409 advance-already-verified`, `409 quote-not-convertible` y el aviso al cliente al rechazar. En aprobar: `resolution_note`, `409 slot-still-in-conflict` y la revalidación según el motivo. `refund_method` opcional. Evento SSE `payment.attention_required` y tres errores nuevos en el catálogo. |
 | `04-api/02-matriz-rbac-y-seguridad.md` | Ruta del webhook, firma, ventana de 5 minutos, falla cerrada, deduplicación, límite de 120 por minuto (contado antes de la firma) y filtro `attention=true`. |
+| `01-requisitos/02-requerimientos-funcionales.md` | RF-08: el link va en un segundo mensaje sin botón; el botón «Pagar adelanto» queda solo sin Mercado Pago; la cotización pasa a `PAYMENT_STARTED` al enviar el link. |
+| `01-requisitos/05-historias-de-usuario.md` | US-07: criterios con link, sin Mercado Pago y al pedir el camino manual escribiendo "Yape" o "transferencia". |
+| `03-datos/01-diagrama-entidad-relacion.md` | Entidad `quote_payment_links` (con `last_polled_at`) y su relación con `quotes`; en `payments`, `MERCADO_PAGO`, `evidence_path` nulo, `mp_payment_id`, `mp_date_approved`, `manual_review_reason`, sus CHECK y `uq_payments_verified_advance`. |
 | `02-arquitectura/10-spec-e1-link-pago-mercado-pago.md` | Estado de implementación. Sección 12: C1 a C12 resueltas, decisión C6, `PAYMENT_ATTENTION_HANDOFF` y la decisión pendiente §4.8/D4. §4.9 con el orden real, §10 con lo elegido y notas de implementación en §4.2, §4.3, §4.5 y §8. |
 
 **Queda pendiente**
 
 - Decisión del equipo sobre §4.8 frente a D4 (sección 8); al tomarla hay que ajustar la Spec 10, RN-09 y, si se elige §4.8, el código.
-- `01-requisitos/02-requerimientos-funcionales.md` y `05-historias-de-usuario.md` aún describen el botón «Pagar adelanto» como única vía; no estaban en el alcance de este cambio.
-- `03-datos/01-diagrama-entidad-relacion.md` no tiene `quote_payment_links` ni las columnas nuevas de `payments`, aunque el diccionario pide mantenerlos sincronizados.
 - `02-arquitectura/08-spec-e1-contrato-cotizacion.md`: sin cambios pendientes; §6, pregunta 1, ya figura como resuelta por D4.

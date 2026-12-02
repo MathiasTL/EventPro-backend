@@ -119,10 +119,10 @@
 * **Entradas:** Identificador de la cotización calculada y número de WhatsApp del cliente.
 * **Procesamiento:**
   1. Generar plantilla de texto con detalle de paquete, temática, extras, movilidad, monto total y monto de adelanto requerido (10%).
-  2. El mensaje **no incluye datos de pago** (Yape, Plin ni cuentas bancarias). Incluye únicamente un botón interactivo «Pagar adelanto».
+  2. El mensaje **no incluye datos de pago** (Yape, Plin ni cuentas bancarias). Con Mercado Pago, el bot envía a continuación, en un segundo mensaje, el **link de pago** por el monto del adelanto con su fecha y hora de vencimiento en hora de Lima, y la cotización pasa a `PAYMENT_STARTED` (spec 10, D1 y D2). Ese mensaje no tiene botón «Pagar adelanto»: el camino manual (Yape, Plin o transferencia) se pide escribiendo "Yape" o "transferencia". Con Mercado Pago desactivado o sin credenciales, el resumen incluye el botón interactivo «Pagar adelanto», como único camino. Si el link no se pudo crear o su vigencia sería menor de 1 hora, el bot envía directamente los datos del camino manual y avisa al encargado (RN-09.3).
   3. El mensaje advierte de forma explícita que **la fecha y el horario solo quedan asegurados cuando el adelanto es validado**, e informa el plazo máximo para pagarlo (`ADVANCE_DEADLINE_HOURS`, por defecto 24 horas desde el envío).
   4. Registrar la hora de envío como inicio del plazo de vigencia de la cotización.
-* **Salidas:** Mensaje enviado por WhatsApp mediante el gateway de mensajería (a través de `outbox_messages`) con cambio de estado de la cotización a `SENT` (ver ciclo de vida de cotización en RN, sección 3).
+* **Salidas:** Mensaje enviado por WhatsApp mediante el gateway de mensajería (a través de `outbox_messages`) con cambio de estado de la cotización a `SENT`, o a `PAYMENT_STARTED` si se envió el link de pago (ver ciclo de vida de cotización en RN, sección 3).
 * **Reglas Asociadas:** RN-09.
 * **Prioridad:** Alta.
 
