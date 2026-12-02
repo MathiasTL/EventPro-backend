@@ -1,18 +1,33 @@
-"""Puntos 4 y 5 de la revisión del PR #64 sobre PostgreSQL y Redis reales (sin corregir todavía).
+"""Puntos de la revisión del PR #64 sobre PostgreSQL y Redis reales.
 
-Ver ``tests/application/test_review_open_points.py`` para el resto. ``xfail(strict=True)``:
-confirman un problema real; al corregirlo pasarán y habrá que quitar la marca.
+Los puntos 4 y 5 siguen sin corregir: ``xfail(strict=True)`` confirma el problema y, al
+corregirlo, obligará a quitar la marca. El punto 3 ya está corregido y se prueba con el cron
+real. Ver ``tests/application/test_review_open_points.py`` para el resto.
 """
 
+import asyncio
+from datetime import timedelta
 from typing import Any
 
 import pytest
+from sqlalchemy import text
 
-from app.application.use_cases.payment.process_mercado_pago_payment import ProcessStatus
+from app.application.use_cases.payment.poll_mercado_pago_payments import PollMercadoPagoPayments
+from app.application.use_cases.payment.process_mercado_pago_payment import (
+    ProcessMercadoPagoPayment,
+    ProcessStatus,
+)
 from app.domain.entities.payment import ManualReviewReason
 from app.infrastructure.adapters.secondary.external_services.fake_payment_gateway_adapter import (
     FakePaymentGatewayAdapter,
 )
+from app.infrastructure.adapters.secondary.external_services.system_clock_adapter import (
+    SystemClockAdapter,
+)
+from app.infrastructure.adapters.secondary.persistence.repositories.sqlalchemy_payment_repository import (  # noqa: E501
+    SqlAlchemyPaymentRepository,
+)
+from app.infrastructure.di import containers
 
 from .test_manual_booking_flow import scenario as scenario_fixture
 from .test_mercado_pago_processing import _approved, _quote, _scalar, _use_case
@@ -81,3 +96,78 @@ async def test_5_rejecting_a_receipt_tells_the_client(scenario: Any) -> None:
 
     assert rejected.status_code == 200, rejected.text
     assert await _scalar(scenario, "SELECT count(*) FROM outbox_messages") > before
+
+
+# --- 3. Corte después del commit (corregido) ------------------------------------------------
+
+
+async def test_3_the_cron_recovers_a_cut_after_commit_without_duplicating_the_contract(
+    scenario: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    quote_id = await _quote(scenario)
+    gateway = FakePaymentGatewayAdapter()
+    process = _use_case(gateway)
+    original = ProcessMercadoPagoPayment._issue_contract
+    calls = {"n": 0}
+
+    async def cut_once(self: Any, event_id: Any, quote: Any) -> bool:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise asyncio.CancelledError  # el worker se corta tras confirmar el pago
+        return await original(self, event_id, quote)
+
+    monkeypatch.setattr(ProcessMercadoPagoPayment, "_issue_contract", cut_once)
+    with pytest.raises(asyncio.CancelledError):
+        await process.execute(await _approved(scenario, gateway, quote_id))
+    event_id = await _scalar(scenario, "SELECT id FROM events WHERE quote_id=:q", q=quote_id)
+    assert await _contracts(scenario, event_id) == 0
+
+    poller = PollMercadoPagoPayments(
+        gateway,
+        containers.get_mercado_pago_unit_of_work(),
+        process,
+        SystemClockAdapter(),
+        grace=timedelta(minutes=5),
+    )
+    first = await poller.execute()
+    second = await poller.execute()
+
+    assert first.recovered == 1 and second.recovered == 0
+    assert await _contracts(scenario, event_id) == 1
+    assert (
+        await _scalar(
+            scenario,
+            "SELECT count(*) FROM outbox_messages WHERE payload->>'contract_id' IN "
+            "(SELECT id::text FROM contracts WHERE event_id=:e)",
+            e=event_id,
+        )
+        == 1
+    )
+
+
+async def test_3_lacks_contract_ignores_voided_contracts(scenario: Any) -> None:
+    quote_id = await _quote(scenario)
+    gateway = FakePaymentGatewayAdapter()
+    outcome = await _use_case(gateway).execute(await _approved(scenario, gateway, quote_id))
+    assert outcome.contract_issued is True
+    factory = scenario[1]
+
+    async def lacks() -> bool:
+        async with factory() as session:
+            return await SqlAlchemyPaymentRepository(session).lacks_contract(outcome.event_id)
+
+    assert await lacks() is False
+    async with factory() as session:
+        await session.execute(
+            text("UPDATE contracts SET status='VOIDED' WHERE event_id=:e"), {"e": outcome.event_id}
+        )
+        await session.commit()
+    assert await lacks() is True
+
+
+async def _contracts(scenario: Any, event_id: Any) -> int:
+    return await _scalar(
+        scenario,
+        "SELECT count(*) FROM contracts WHERE event_id=:e AND status <> 'VOIDED'",
+        e=event_id,
+    )

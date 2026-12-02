@@ -19,8 +19,9 @@ from app.application.ports.output.conversation_link_unit_of_work_port import (
 from app.application.ports.output.event_dedup_port import IEventDedupPort
 from app.core.logging import get_logger
 
-# Un aviso repetido se descarta durante un día (más que la vigencia típica de un link).
-DEDUP_TTL_SECONDS = 24 * 60 * 60
+# Un aviso repetido se descarta durante dos días: cubre la vigencia de un link (24 h como máximo)
+# y la ventana en que la consulta periódica reintenta un contrato fallido (48 h).
+DEDUP_TTL_SECONDS = 48 * 60 * 60
 
 
 def payment_attention_event(attention: PaymentAttention) -> ConversationEvent:

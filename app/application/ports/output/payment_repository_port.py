@@ -1,4 +1,5 @@
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Protocol
 from uuid import UUID
 
@@ -27,6 +28,21 @@ class IPaymentRepositoryPort(Protocol):
 
     async def get_by_mp_payment_id(self, mp_payment_id: str) -> Payment | None:
         """Pago registrado con ese id de Mercado Pago, si existe."""
+
+    async def lacks_contract(self, event_id: UUID) -> bool:
+        """El evento espera la firma y no tiene contrato emitido (``ISSUED`` o ``SIGNED``).
+
+        Un pago de Mercado Pago verificado cuyo proceso se cortó después del commit queda así:
+        hay que emitir el contrato (punto 3 de la revisión del PR #64).
+        """
+
+    async def list_verified_mercado_pago_without_contract(
+        self, *, since: datetime, limit: int
+    ) -> Sequence[Payment]:
+        """Pagos ``MERCADO_PAGO`` verificados desde ``since`` cuyo evento cumple ``lacks_contract``.
+
+        Los más antiguos primero; los recupera la consulta periódica.
+        """
 
     async def insert_if_absent(self, payment: Payment) -> bool:
         """Inserta el pago salvo que ya exista otro con su ``mp_payment_id``.

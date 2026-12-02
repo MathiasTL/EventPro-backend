@@ -89,6 +89,8 @@ class InMemoryState:
     # Conversación de cada cotización y mensajes encolados (cotización, texto) por transacción.
     conversations: dict[UUID, int] = field(default_factory=dict)
     outbox: list[tuple[UUID, str]] = field(default_factory=list)
+    # Eventos con contrato emitido (``issue_for_event`` terminó sin error).
+    contracted: set[UUID] = field(default_factory=set)
     commits: int = 0
 
 
@@ -126,6 +128,24 @@ class _Payments:
             ):
                 return payment
         return None
+
+    async def lacks_contract(self, event_id: UUID) -> bool:
+        return event_id in self._state.events.values() and event_id not in self._state.contracted
+
+    async def list_verified_mercado_pago_without_contract(
+        self, *, since: datetime, limit: int
+    ) -> Sequence[Payment]:
+        found = [
+            payment
+            for payment in self._state.payments.values()
+            if payment.is_mercado_pago
+            and payment.validation_status is PaymentValidationStatus.VERIFIED
+            and payment.verified_at is not None
+            and payment.verified_at >= since
+            and payment.event_id is not None
+            and await self.lacks_contract(payment.event_id)
+        ]
+        return sorted(found, key=lambda payment: payment.verified_at or since)[:limit]
 
     async def get_by_mp_payment_id(self, mp_payment_id: str) -> Payment | None:
         for payment in self._state.payments.values():
@@ -230,6 +250,22 @@ class FakeQuoteEvents:
         return QuoteEventResult(event_id, status)
 
 
+class _Contracts:
+    """Delega en el mock compartido y anota el contrato emitido en la transacción."""
+
+    def __init__(self, state: InMemoryState, mock: AsyncMock) -> None:
+        self._state = state
+        self._mock = mock
+
+    async def prepare_payment_event(self, event_id: UUID, quote_id: UUID) -> None:
+        await self._mock.prepare_payment_event(event_id, quote_id)
+
+    async def issue_for_event(self, event_id: UUID, user_id: UUID | None = None) -> Any:
+        contract = await self._mock.issue_for_event(event_id, user_id)
+        self._state.contracted.add(event_id)
+        return contract
+
+
 class InMemoryMercadoPagoUnitOfWork:
     """Cada transacción trabaja sobre una copia; solo un bloque sin error publica sus cambios."""
 
@@ -264,7 +300,7 @@ class InMemoryMercadoPagoUnitOfWork:
             quotes=quotes,  # type: ignore[arg-type]
             quote_store=quotes,  # type: ignore[arg-type]
             quote_events=self.quote_events,
-            contracts=self.contracts,
+            contracts=_Contracts(working, self.contracts),  # type: ignore[arg-type]
             audit=AuditService(self.audit_port),
             availability=SimpleNamespace(check_availability=AsyncMock(side_effect=check)),  # type: ignore[arg-type]
             catalog=self.catalog,  # type: ignore[arg-type]

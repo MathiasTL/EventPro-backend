@@ -26,6 +26,12 @@ commit, el mensaje ya está guardado. Solo la llamada que registra el pago lo en
 Después de confirmar, se emite el contrato (``issue_for_event`` sin usuario), se anulan los links
 que el evento nuevo deja sin cupo y se avisa al encargado (4.5) si el pago quedó en revisión,
 es un duplicado o el contrato falló. Si el contrato falla, el pago sigue verificado.
+
+Si el proceso se corta después del commit, esos pasos se retoman (punto 3 de la revisión del PR
+#64): un ``ALREADY_PROCESSED`` de un pago ``VERIFIED`` cuyo evento aún no tiene contrato emitido
+vuelve a ejecutar ``issue_for_event`` y la anulación de links (los dos son idempotentes), y la
+consulta periódica hace lo mismo con ``resume`` para los pagos de las últimas 48 horas. El aviso
+``CONTRACT_FAILED`` lleva una clave por pago, así que se publica una sola vez.
 """
 
 from dataclasses import replace
@@ -133,13 +139,54 @@ class ProcessMercadoPagoPayment:
             outcome=outcome.status,
             review_reason=outcome.review_reason,
         )
+        if outcome.status is ProcessStatus.ALREADY_PROCESSED:
+            return await self._resume_if_pending(outcome)
         if outcome.status is not ProcessStatus.VERIFIED or outcome.event_id is None:
             await self._notify_manager(outcome)
             return outcome
+        return await self._complete(outcome, quote_id)
+
+    async def resume(self, payment: Payment) -> ProcessOutcome:
+        """Retoma el contrato y la anulación de un pago ya verificado (consulta periódica)."""
+
+        get_logger("mercado_pago").info(
+            "mercado_pago_payment_resumed",
+            mp_payment_id=payment.mp_payment_id,
+            quote_id=str(payment.quote_id),
+        )
+        return await self._complete(
+            _outcome(ProcessStatus.ALREADY_PROCESSED, payment), payment.quote_id
+        )
+
+    async def _resume_if_pending(self, outcome: ProcessOutcome) -> ProcessOutcome:
+        """Un pago verificado cuyo proceso se cortó tras el commit: faltan contrato y anulación."""
+
+        if (
+            outcome.payment_status is not PaymentValidationStatus.VERIFIED
+            or outcome.event_id is None
+            or outcome.quote_id is None
+        ):
+            return outcome
+        async with self._unit_of_work() as tx:
+            pending = await tx.payments.lacks_contract(outcome.event_id)
+        if not pending:
+            return outcome
+        get_logger("mercado_pago").info(
+            "mercado_pago_payment_resumed",
+            mp_payment_id=outcome.mp_payment_id,
+            quote_id=str(outcome.quote_id),
+        )
+        return await self._complete(outcome, outcome.quote_id)
+
+    async def _complete(self, outcome: ProcessOutcome, quote_id: UUID) -> ProcessOutcome:
+        """Pasos posteriores al commit de un pago verificado: contrato, links y aviso."""
+
+        assert outcome.event_id is not None
         contract_issued = await self._issue_contract(outcome.event_id, quote_id)
         voided = await self._void_links.execute(quote_id) if self._void_links else ()
         outcome = replace(outcome, contract_issued=contract_issued, voided_quote_ids=voided)
-        await self._notify_manager(outcome)
+        if outcome.status is ProcessStatus.VERIFIED or not contract_issued:
+            await self._notify_manager(outcome)
         return outcome
 
     async def _record(self, remote: GatewayPayment, quote_id: UUID) -> ProcessOutcome:
@@ -266,8 +313,14 @@ class ProcessMercadoPagoPayment:
             reason = attention_for_review(outcome.review_reason)
         elif outcome.status is ProcessStatus.DUPLICATE:
             reason = PaymentAttentionReason.DUPLICATE
-        elif outcome.status is ProcessStatus.VERIFIED and not outcome.contract_issued:
+        elif (
+            outcome.payment_status is PaymentValidationStatus.VERIFIED
+            and outcome.event_id is not None
+            and not outcome.contract_issued
+        ):
             reason = PaymentAttentionReason.CONTRACT_FAILED
+            # Primer intento y reintentos (cron, webhook) avisan una sola vez por pago.
+            dedup_key = f"contract:{outcome.payment_id}"
         else:
             return
         await self._attention.notify(

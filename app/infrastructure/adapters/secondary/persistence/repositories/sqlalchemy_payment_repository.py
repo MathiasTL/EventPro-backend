@@ -1,24 +1,50 @@
 """Repositorio de pagos con SQLAlchemy sobre PostgreSQL."""
 
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Select, func, inspect, select
+from sqlalchemy import ColumnElement, Select, exists, func, inspect, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.dtos.payment_dto import ATTENTION_STATUSES, PaymentFilters
-from app.domain.entities.payment import Payment, PaymentConcept, PaymentValidationStatus
+from app.domain.entities.payment import (
+    Payment,
+    PaymentConcept,
+    PaymentMethod,
+    PaymentValidationStatus,
+)
 from app.domain.exceptions.payment_exceptions import AdvanceAlreadyVerifiedError
 from app.infrastructure.adapters.secondary.persistence.mappers.payment_mapper import (
     payment_to_domain,
     payment_to_model,
 )
+from app.infrastructure.adapters.secondary.persistence.models.contract_model import (
+    ContractModel,
+)
+from app.infrastructure.adapters.secondary.persistence.models.event_model import EventModel
 from app.infrastructure.adapters.secondary.persistence.models.payment_model import PaymentModel
 
 VERIFIED_ADVANCE_INDEX = "uq_payments_verified_advance"
+# Un contrato en estos estados ya se emitió y envió (``issue_for_event`` lo devuelve tal cual).
+_ISSUED_CONTRACT_STATUSES = ("ISSUED", "SIGNED")
+
+
+def _awaiting_contract(event_id: Any) -> ColumnElement[bool]:
+    """El evento espera la firma y aún no tiene un contrato emitido."""
+
+    issued = exists().where(
+        ContractModel.event_id == EventModel.id,
+        ContractModel.status.in_(_ISSUED_CONTRACT_STATUSES),
+    )
+    return exists().where(
+        EventModel.id == event_id,
+        EventModel.status == "AWAITING_SIGNATURE",
+        ~issued,
+    )
 
 
 class SqlAlchemyPaymentRepository:
@@ -145,6 +171,26 @@ class SqlAlchemyPaymentRepository:
         stmt = select(PaymentModel).where(PaymentModel.mp_payment_id == mp_payment_id)
         row = await self._session.scalar(stmt.execution_options(populate_existing=True))
         return payment_to_domain(row) if row is not None else None
+
+    async def lacks_contract(self, event_id: UUID) -> bool:
+        return bool(await self._session.scalar(select(_awaiting_contract(event_id))))
+
+    async def list_verified_mercado_pago_without_contract(
+        self, *, since: datetime, limit: int
+    ) -> Sequence[Payment]:
+        stmt = (
+            select(PaymentModel)
+            .where(
+                PaymentModel.payment_method == PaymentMethod.MERCADO_PAGO.value,
+                PaymentModel.validation_status == PaymentValidationStatus.VERIFIED.value,
+                PaymentModel.verified_at >= since,
+                _awaiting_contract(PaymentModel.event_id),
+            )
+            .order_by(PaymentModel.verified_at, PaymentModel.id)
+            .limit(limit)
+        )
+        rows = await self._session.scalars(stmt)
+        return tuple(payment_to_domain(row) for row in rows)
 
     async def insert_if_absent(self, payment: Payment) -> bool:
         if payment.mp_payment_id is None:

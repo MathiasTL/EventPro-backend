@@ -79,7 +79,7 @@ async def test_two_simultaneous_cycles_query_once(worker: ModuleType) -> None:
     poller.release.set()
 
     assert second is None
-    assert await first == {"checked": 1, "processed": 1, "failed": 0}
+    assert await first == {"checked": 1, "processed": 1, "failed": 0, "recovered": 0}
     assert poller.calls == 1
 
 
@@ -114,6 +114,7 @@ async def test_without_credentials_the_cron_does_nothing(worker: ModuleType) -> 
         "checked": 0,
         "processed": 0,
         "failed": 0,
+        "recovered": 0,
     }
 
 

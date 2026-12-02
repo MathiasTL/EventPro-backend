@@ -1,6 +1,6 @@
 """Puntos de la revisión del PR #64 que Mathias dejó sin verificar.
 
-Cada prueba reproduce un punto; el 1 ya está corregido. Las marcadas ``xfail(strict=True)``
+Cada prueba reproduce un punto; el 1 y el 3 ya están corregidos. Las marcadas ``xfail(strict=True)``
 confirman un problema real: fallan hoy y, cuando se corrija, pasarán y ``strict`` obligará a
 quitar la marca. Los puntos 4 y 5 se reproducen sobre PostgreSQL en
 ``tests/integration/test_review_open_points.py``.
@@ -18,6 +18,7 @@ from pydantic import ValidationError as PydanticValidationError
 from app.application.dtos.availability_dto import AvailabilityStatus
 from app.application.dtos.payment_link_dto import PaymentCheckResult, PaymentCheckStatus
 from app.application.dtos.payment_process_dto import ProcessOutcome
+from app.application.services.payment_attention_notifier import PaymentAttentionNotifier
 from app.application.use_cases.bot import bot_messages as texts
 from app.application.use_cases.bot.agent_prompt import build_system_prompt
 from app.application.use_cases.bot.agent_session import AgentSession
@@ -26,6 +27,7 @@ from app.application.use_cases.bot.bot_session import BotSession, BotStep
 from app.application.use_cases.bot.payment_notifications import BotPaymentNotifier
 from app.application.use_cases.payment.poll_mercado_pago_payments import (
     DEFAULT_BATCH_SIZE,
+    RECOVERY_WINDOW,
     PollMercadoPagoPayments,
 )
 from app.application.use_cases.payment.process_mercado_pago_payment import (
@@ -40,12 +42,22 @@ from app.domain.entities.quote import QuoteStatus
 from app.infrastructure.adapters.primary.web.schemas.override_schemas import (
     OverbookedDecisionRequest,
 )
+from app.infrastructure.adapters.secondary.events.in_memory_conversation_event_publisher import (  # noqa: E501
+    InMemoryConversationEventPublisher,
+)
 from app.infrastructure.adapters.secondary.external_services.fake_payment_gateway_adapter import (
     FakePaymentGatewayAdapter,
 )
 from tests.application.agent_support import ScriptedLanguageModel, call, say
-from tests.application.bot_support import CONVERSATION_ID, HAPPY_PATH, BotHarness
+from tests.application.bot_support import (
+    CONVERSATION_ID,
+    HAPPY_PATH,
+    BotHarness,
+    RecordingAttention,
+)
+from tests.application.gateway_event_support import InMemoryDedup
 from tests.application.test_conversation_agent import QUOTE_ARGS
+from tests.application.test_poll_mercado_pago_payments import RecordingNotifier
 from tests.mercado_pago_support import (
     ADVANCE,
     NOW,
@@ -256,41 +268,131 @@ async def test_2_a_link_beyond_the_batch_is_polled_within_a_few_cycles() -> None
     assert _recorded(uow, remote.mp_payment_id)
 
 
-# --- 3. Interrupción después del commit ------------------------------------------------------
+# --- 3. Interrupción después del commit (corregido) -------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Punto 3: el contrato y la anulación corren tras el commit en el mismo proceso; un "
-    "reintento ve ALREADY_PROCESSED y no los repite.",
-)
+class _Interrupted:
+    """Pago verificado cuyo proceso se cortó al emitir el contrato, con un rival en el horario."""
+
+    def __init__(self) -> None:
+        self.quote = make_quote()
+        self.rival = make_quote(package_id=self.quote.package_id)
+        self.uow = InMemoryMercadoPagoUnitOfWork()
+        self.uow.add_quote(self.quote, link=make_link(self.quote))
+        self.uow.add_quote(self.rival, link=make_link(self.rival, preference_id="pref-rival"))
+        self.gateway = FakePaymentGatewayAdapter()
+        self.clock = FixedClock()
+        self.attention = RecordingAttention()
+        self.process = ProcessMercadoPagoPayment(
+            self.gateway,
+            self.uow,
+            self.clock,
+            VoidConflictingPaymentLinks(self.uow, self.gateway, self.clock),
+            attention=self.attention,
+        )
+        self.remote = self.gateway.add_payment(
+            quote_id=self.quote.id, amount=ADVANCE, date_approved=NOW - timedelta(minutes=1)
+        )
+
+    async def cut(self) -> None:
+        # El worker se corta (timeout o reinicio) al emitir el contrato, ya confirmado el pago.
+        self.uow.contracts.issue_for_event.side_effect = [asyncio.CancelledError(), None]
+        with pytest.raises(asyncio.CancelledError):
+            await self.process.execute(self.remote.mp_payment_id)
+        # El evento nuevo deja al rival (mismo paquete y horario) sin cupo.
+        for quote_id in (self.quote.id, self.rival.id):
+            self.uow.state.availability[quote_id] = AvailabilityStatus.CONFLICT
+
+    def poller(self, notifier: Any = None) -> PollMercadoPagoPayments:
+        return PollMercadoPagoPayments(
+            self.gateway, self.uow, self.process, self.clock, grace=GRACE, notifier=notifier
+        )
+
+    @property
+    def payment(self) -> Any:
+        (payment,) = self.uow.state.payments.values()
+        return payment
+
+
 async def test_3_a_retry_after_an_interruption_issues_the_contract_and_voids_links() -> None:
-    quote = make_quote()
-    rival = make_quote(package_id=quote.package_id)
-    uow = InMemoryMercadoPagoUnitOfWork()
-    uow.add_quote(quote, link=make_link(quote))
-    uow.add_quote(rival, link=make_link(rival, preference_id="pref-rival"))
-    gateway = FakePaymentGatewayAdapter()
-    clock = FixedClock()
-    process = ProcessMercadoPagoPayment(
-        gateway, uow, clock, VoidConflictingPaymentLinks(uow, gateway, clock)
-    )
-    remote = gateway.add_payment(
-        quote_id=quote.id, amount=ADVANCE, date_approved=NOW - timedelta(minutes=1)
-    )
-    # El worker se corta (timeout o reinicio) justo al emitir el contrato, ya confirmado el pago.
-    uow.contracts.issue_for_event.side_effect = [asyncio.CancelledError(), None]
-    with pytest.raises(asyncio.CancelledError):
-        await process.execute(remote.mp_payment_id)
-    # El evento nuevo deja al rival (mismo paquete y horario) sin cupo.
-    for quote_id in (quote.id, rival.id):
-        uow.state.availability[quote_id] = AvailabilityStatus.CONFLICT
+    case = _Interrupted()
+    await case.cut()
 
-    retried = await process.execute(remote.mp_payment_id)
+    retried = await case.process.execute(case.remote.mp_payment_id)
 
     assert retried.status is ProcessStatus.ALREADY_PROCESSED
-    assert uow.contracts.issue_for_event.await_count == 2
-    assert uow.state.links[rival.id].status.value == "VOIDED"
+    assert retried.contract_issued is True
+    assert retried.voided_quote_ids == (case.rival.id,)
+    assert case.uow.contracts.issue_for_event.await_count == 2
+    assert case.uow.state.links[case.rival.id].status.value == "VOIDED"
+    assert case.attention.notices == []
+
+
+async def test_3_the_cron_recovers_the_cut_without_duplicating_the_contract() -> None:
+    case = _Interrupted()
+    await case.cut()
+    notifier = RecordingNotifier()
+    poller = case.poller(notifier)
+
+    first = await poller.execute()
+    second = await poller.execute()
+
+    assert first.recovered == 1 and second.recovered == 0
+    # Un intento cortado y una sola emisión: el segundo ciclo ya no lo toca.
+    assert case.uow.contracts.issue_for_event.await_count == 2
+    assert case.payment.event_id in case.uow.state.contracted
+    assert case.uow.state.links[case.rival.id].status.value == "VOIDED"
+    assert notifier.voided == [case.rival.id]
+    # Un webhook repetido después tampoco emite otra vez.
+    await case.process.execute(case.remote.mp_payment_id)
+    assert case.uow.contracts.issue_for_event.await_count == 2
+
+
+async def test_3_an_already_processed_payment_with_contract_is_not_resumed() -> None:
+    case = _Interrupted()
+    await case.process.execute(case.remote.mp_payment_id)
+
+    again = await case.process.execute(case.remote.mp_payment_id)
+
+    assert again.status is ProcessStatus.ALREADY_PROCESSED
+    assert again.contract_issued is False and again.voided_quote_ids == ()
+    assert case.uow.contracts.issue_for_event.await_count == 1
+
+
+async def test_3_payments_older_than_the_window_are_not_recovered() -> None:
+    case = _Interrupted()
+    await case.cut()
+    case.payment.verified_at = NOW - RECOVERY_WINDOW - timedelta(seconds=1)
+
+    summary = await case.poller().execute()
+
+    assert summary.recovered == 0
+    assert case.uow.contracts.issue_for_event.await_count == 1
+
+
+async def test_3_a_contract_that_fails_again_is_reported_once() -> None:
+    case = _Interrupted()
+    dedup = InMemoryDedup()
+    publisher = InMemoryConversationEventPublisher()
+    case.process = ProcessMercadoPagoPayment(
+        case.gateway,
+        case.uow,
+        case.clock,
+        attention=PaymentAttentionNotifier(publisher, dedup=dedup),
+    )
+    case.uow.contracts.issue_for_event.side_effect = RuntimeError("PDF caído")
+
+    first = await case.process.execute(case.remote.mp_payment_id)
+    poller = case.poller()
+    for _ in range(2):
+        await poller.execute()
+    await case.process.execute(case.remote.mp_payment_id)
+
+    assert first.contract_issued is False
+    assert case.uow.contracts.issue_for_event.await_count == 4
+    events = [event for event in publisher.events if event.data.get("reason") == "CONTRACT_FAILED"]
+    assert len(events) == 1
+    assert list(dedup.keys) == [f"CONTRACT_FAILED:contract:{case.payment.id}"]
 
 
 # --- 6. resolution_note (contrato de la API) ---------------------------------------------------
