@@ -672,7 +672,9 @@ El canal de WhatsApp se opera a través de Chatwoot, un gateway de mensajería a
 #### `GET /payments`
 * **Descripción:** Lista paginada de pagos, incluida la cola de verificación del encargado y la cola de auditoría de cobros in situ.
 * **Seguridad:** Roles `ENCARGADO` o `SUPERADMIN`.
-* **Query Params:** `validation_status=PENDING_VERIFICATION`, `concept=BALANCE`, `audit_status=UNREVIEWED`, `quote_id=<uuid>`, `event_id=<uuid>`, `from_date`, `to_date`, `page`, `page_size`.
+* **Query Params:** `validation_status=PENDING_VERIFICATION`, `concept=BALANCE`, `audit_status=UNREVIEWED`, `quote_id=<uuid>`, `event_id=<uuid>`, `from_date`, `to_date`, `attention=true`, `page`, `page_size`.
+* **`attention=true` (spec 10, §4.5):** solo los pagos que esperan a un encargado: `PENDING_VERIFICATION`, `REQUIRES_MANUAL_APPROVAL` y `REFUND_PENDING`. Se combina con los demás filtros y alimenta el indicador persistente del panel. Los avisos que no son un pago (dijo que pagó y no hay pago, link no creado, contrato fallido) no aparecen aquí; llegan solo por el evento SSE `payment.attention_required` (ver `GET /conversations/stream`).
+* **Campos de cada ítem:** los de `GET /payments/{id}`.
 * **Response `200 OK`:**
   ```json
   {
@@ -686,6 +688,12 @@ El canal de WhatsApp se opera a través de Chatwoot, un gateway de mensajería a
         "amount": 100.00,
         "validation_status": "PENDING_VERIFICATION",
         "audit_status": null,
+        "has_evidence": true,
+        "mp_payment_id": null,
+        "mp_date_approved": null,
+        "manual_review_reason": null,
+        "approvable": true,
+        "approvable_reason": null,
         "created_at": "2026-09-23T20:40:00Z"
       }
     ],
@@ -716,18 +724,31 @@ El canal de WhatsApp se opera a través de Chatwoot, un gateway de mensajería a
     "audited_by_user_id": null,
     "audited_at": null,
     "audit_notes": null,
+    "has_evidence": true,
+    "mp_payment_id": null,
+    "mp_date_approved": null,
+    "manual_review_reason": null,
+    "approvable": false,
+    "approvable_reason": "PAYMENT_NOT_PENDING",
     "created_at": "2026-10-15T21:33:00Z"
   }
   ```
+* **Campos de Mercado Pago (spec 10):** `has_evidence` es `false` en un pago `MERCADO_PAGO`, que no tiene imagen; el panel muestra `mp_payment_id` (id del pago en Mercado Pago) y `mp_date_approved` (fecha de aprobación). `manual_review_reason` dice por qué el adelanto espera a un encargado: `OVERBOOKED`, `CONFLICT`, `MISMATCH` (monto, moneda o referencia), `LATE_APPROVAL` (aprobado después del vencimiento del link) o `DUPLICATE`.
+* **`approvable` y `approvable_reason`:** `approvable` es `true` si el panel puede ofrecer «Aprobar». Si es `false`, `approvable_reason` da el motivo:
+  * `PAYMENT_NOT_PENDING`: no es un adelanto en `PENDING_VERIFICATION` o `REQUIRES_MANUAL_APPROVAL`.
+  * `QUOTE_NOT_CONVERTIBLE`: la cotización no está `PAYMENT_STARTED` y no tiene evento (por ejemplo, venció o se canceló). Corresponde devolver el pago.
+  * `ADVANCE_ALREADY_VERIFIED`: la cotización ya tiene otro adelanto verificado. Corresponde marcarlo como duplicado.
 
 #### `GET /payments/{id}/evidence`
 * **Descripción:** Descarga la evidencia del pago (comprobante o fotografía del cobro). El archivo se sirve a través de la API con control de acceso y cabecera `Content-Disposition`; nunca se expone una ruta del sistema de archivos.
 * **Seguridad:** Roles `ENCARGADO` o `SUPERADMIN`.
 * **Response `200 OK`:** Archivo binario (`image/jpeg`, `image/png`, `image/webp` o `application/pdf`).
+* **Errores:** `404` (`not-found`), también para un pago `MERCADO_PAGO`, que no tiene evidencia.
 
 #### `PATCH /payments/{id}/verify`
 * **Descripción:** El encargado aprueba o rechaza el comprobante de un adelanto (RF-12, PC-06). Al aprobar se ejecuta la revalidación autoritativa y atómica de disponibilidad con bloqueo Redis (RN-09); si el cupo está lleno o se supera el umbral, el pago pasa a `REQUIRES_MANUAL_APPROVAL` y se resuelve con `POST /overrides/payments/{id}/approve-simultaneous`. El rechazo por comprobante inválido o ilegible se permite desde `PENDING_VERIFICATION` y también desde `REQUIRES_MANUAL_APPROVAL`; el reintento del cliente crea un nuevo pago.
-* **Valores de `status` aceptados:** `VERIFIED` o `REJECTED`. Solo aplica a pagos `ADVANCE` en `PENDING_VERIFICATION` (ambos valores) o `REQUIRES_MANUAL_APPROVAL` (solo `REJECTED`; la aprobación de un pago en este estado es la acción `APPROVE` del endpoint de overrides).
+* **Valores de `status` aceptados:** `VERIFIED`, `REJECTED` o `DUPLICATE`. Solo aplica a pagos `ADVANCE` en `PENDING_VERIFICATION` (los tres valores) o `REQUIRES_MANUAL_APPROVAL` (`REJECTED`, y `DUPLICATE` solo para un comprobante manual; la aprobación de un pago en este estado es la acción `APPROVE` del endpoint de overrides).
+* **Un solo adelanto verificado por cotización (spec 10, C12):** `VERIFIED` responde `409 advance-already-verified` si la cotización ya tiene otro adelanto `VERIFIED` (por ejemplo, un Yape pendiente y luego un pago con link aprobado). Ese pago se resuelve con `DUPLICATE`: pasa a `REFUND_PENDING` con `manual_review_reason = DUPLICATE`, queda registrado el encargado que decidió y se devuelve con `PATCH /payments/{id}/refund`. `DUPLICATE` sin otro adelanto verificado responde `409 invalid-payment-state`.
 * **Seguridad:** Requiere rol `ENCARGADO` o `SUPERADMIN`.
 * **Creación del evento (flujo conversacional):** `event_id` es opcional. Si se omite al verificar un `ADVANCE` cuya cotización está `PAYMENT_STARTED` y aún no tiene evento, el backend crea en la misma transacción el evento `AWAITING_SIGNATURE` a partir de la cotización (fecha, hora, dirección, distrito, paquete, temática, importes con movilidad, copia literal de `quotes.observations` en `events.client_observations` y reservas de inventario del paquete), convierte la cotización a `CONVERTED`, marca el pago `VERIFIED` con ese evento y emite el contrato como en el flujo con `event_id`. Si la cotización ya tiene un evento, se reutiliza (no se duplican evento ni contrato). Si no hay cupo (inventario insuficiente o umbral de simultaneidad superado), no se crea nada: el pago pasa a `REQUIRES_MANUAL_APPROVAL`. Si se envía `event_id`, se conserva el comportamiento anterior (el evento debe existir, pertenecer a la cotización y estar en `AWAITING_SIGNATURE`; la cotización no se convierte). Para conceptos distintos de `ADVANCE`, `event_id` se sigue exigiendo.
 * **Request Body:**
@@ -748,8 +769,9 @@ El canal de WhatsApp se opera a través de Chatwoot, un gateway de mensajería a
     "event_id": "7b0f6c1e-..."
   }
   ```
-  `event_id` es el evento vinculado al pago (creado o reutilizado). Si no hay cupo, `validation_status` es `REQUIRES_MANUAL_APPROVAL` y `event_id` es `null`. Con `REJECTED`, `validation_status` es `REJECTED` y se notifica al cliente por WhatsApp con el motivo y la instrucción de reintento.
-* **Errores:** `409` (`invalid-payment-state`, el pago ya no está en un estado que admita la acción), `422` (`validation-error`).
+  `event_id` es el evento vinculado al pago (creado o reutilizado). Si no hay cupo, `validation_status` es `REQUIRES_MANUAL_APPROVAL` y `event_id` es `null`. Con `DUPLICATE`, `validation_status` es `REFUND_PENDING`.
+* **Aviso al cliente al rechazar (spec 10, §4.3.6):** con `REJECTED` se encola en el outbox, en la misma transacción del rechazo, un mensaje de WhatsApp con el motivo. Si el link de pago de la cotización sigue vigente (ni anulado ni vencido), el mensaje incluye el link y su vencimiento; si no, pide enviar otro comprobante. Si la cotización no tiene una conversación vinculada, no se envía nada y solo queda en el log. La sesión del bot vuelve a esperar el pago, para que el cliente pague o envíe otro comprobante.
+* **Errores:** `409` (`invalid-payment-state`, el pago ya no está en un estado que admita la acción), `409` (`advance-already-verified`, la cotización ya tiene otro adelanto verificado), `409` (`quote-not-convertible`, la cotización ya no admite el evento: está vencida, cancelada o en otro estado distinto de `PAYMENT_STARTED` sin evento; corresponde devolver el pago), `422` (`validation-error`).
 
 #### `PATCH /payments/{id}/audit`
 * **Descripción:** Auditoría posterior del encargado de un cobro in situ (`BALANCE` o `EXTENSION`), RN-07, PC-12. Marca el cobro como `REVIEWED` o `FLAGGED`; no revierte el pago ni bloquea el evento. Transiciones permitidas: `UNREVIEWED` → `REVIEWED`, `UNREVIEWED` → `FLAGGED`, `FLAGGED` → `REVIEWED`. Registra la acción `AUDIT_PAYMENT` en `audit_logs`.
@@ -776,26 +798,29 @@ El canal de WhatsApp se opera a través de Chatwoot, un gateway de mensajería a
     "notes": "Devuelto al mismo número de Yape del cliente."
   }
   ```
-* **Response `200 OK`:** `{"payment_id": "pay-11a2...", "validation_status": "REFUNDED"}`
-* **Errores:** `409` (`invalid-payment-state`, el pago no está en `REFUND_PENDING`).
+* **`refund_method`:** opcional; si no viene, se usa el medio del pago. Admite `YAPE`, `PLIN`, `BANK_TRANSFER`, `CASH` y también `MERCADO_PAGO` (un duplicado del link se devuelve por el mismo medio). `UNSPECIFIED` responde `422`.
+* **Response `200 OK`:** `{"payment_id": "pay-11a2...", "validation_status": "REFUNDED", "refund_method": "YAPE"}`
+* **Errores:** `409` (`invalid-payment-state`, el pago no está en `REFUND_PENDING`), `422` (`refund_method` inválido).
 
-#### `POST` Notificaciones de Mercado Pago (ruta a definir por el constructor)
-* **Descripción:** Receptor público de las notificaciones de pago de Mercado Pago para el link de pago del adelanto (spec 10, secciones 4.1 y 8). La notificación solo avisa que existe un pago: el cuerpo nunca se toma como prueba de aprobación. El manejador invoca `ProcessMercadoPagoPayment(mp_payment_id)`, que consulta `GET /v1/payments/{id}` en Mercado Pago y valida estado `approved`, `transaction_amount` igual al adelanto de la cotización, `currency_id = PEN`, `external_reference` igual al id de la cotización y `date_approved` dentro de la vigencia del link. Ante cualquier discrepancia el pago pasa a aprobación manual y no se crea evento. El mismo caso de uso lo ejecutan la tarea periódica de consulta y la comprobación «ya pagué» del bot.
-* **Ruta:** la ruta exacta la define el constructor (spec 10, sección 10). La `notification_url` enviada en la preferencia debe ser HTTPS pública.
-* **Seguridad:** Sin JWT; autenticado por firma. Exposición pública: el proxy inverso (`deploy/Caddyfile`) solo bloquea hacia internet el webhook de Chatwoot, por lo que una ruta nueva en `api` queda pública sin cambiar el proxy. Debe validar la cabecera `x-signature` (HMAC sobre `data.id`, `x-request-id` y `ts`, con la clave secreta de notificaciones configurada por variable de entorno) y rechazar notificaciones fuera de una ventana de repetición (por ejemplo, 5 minutos). Ver la matriz de seguridad.
-* **Idempotencia:** el pago se inserta con `mp_payment_id` único (insert-on-conflict-do-nothing); si ya existía, termina sin efectos. Luego bloquea la cotización con `SELECT ... FOR UPDATE` en la misma transacción (spec 10, sección 4.9).
-* **Response:** `2xx` cuando la notificación se procesó o ya estaba procesada. Ante fallas transitorias (por ejemplo, Mercado Pago no responde) responde `5xx` para que Mercado Pago reintente; la tarea periódica es el respaldo. El código de estado y el cuerpo exactos los define el constructor.
-* **Errores:** `401` (firma inválida, ausente o fuera de la ventana de repetición; mismo criterio de falla cerrada que el webhook de Chatwoot) y `5xx` transitorio, según lo anterior.
-
-#### Consulta de pagos pendientes de validar (ruta a definir por el constructor)
-* **Descripción:** Consulta que alimenta el indicador persistente del panel (spec 10, sección 4.5): pagos que requieren una acción del encargado (captura o aviso de pago sin pago de Mercado Pago, sobrecupo, conflicto, discrepancia de monto, moneda o referencia, y duplicado en `REFUND_PENDING`). No es la lista actual de sobrecupo y no agrega tablas. Puede exponerse como filtro de `GET /payments` o como endpoint propio; el constructor decide el nombre y la forma.
-* **Seguridad:** Roles `ENCARGADO` o `SUPERADMIN`.
+#### `POST /webhooks/mercado-pago`
+* **Descripción:** Receptor público de las notificaciones de pago de Mercado Pago para el link de pago del adelanto (spec 10, secciones 4.1 y 8). La notificación solo avisa que existe un pago: el cuerpo nunca se toma como prueba de aprobación. El endpoint valida la firma, deduplica y encola el trabajo `process_mercado_pago_payment`; el worker ejecuta `ProcessMercadoPagoPayment(mp_payment_id)`, que consulta `GET /v1/payments/{id}` en Mercado Pago y valida estado `approved`, `transaction_amount` igual al adelanto de la cotización, `currency_id = PEN`, `external_reference` igual al id de la cotización y `date_approved` dentro de la vigencia del link. Ante cualquier discrepancia el pago pasa a aprobación manual y no se crea evento. El mismo caso de uso lo ejecutan la tarea periódica de consulta y la comprobación «ya pagué» del bot.
+* **Ruta completa:** `POST /api/v1/webhooks/mercado-pago`. Es la `notification_url` de la preferencia (`MERCADOPAGO_NOTIFICATION_URL`), que debe ser HTTPS pública.
+* **Seguridad:** Sin JWT; autenticado por firma (ver la matriz de seguridad). El proxy inverso (`deploy/Caddyfile`) solo bloquea hacia internet el webhook de Chatwoot, así que esta ruta es pública, y no registra la cabecera `X-Signature` en su log.
+  * **Firma:** cabecera `x-signature` con `ts` y `v1`, HMAC-SHA256 con `MERCADOPAGO_WEBHOOK_SECRET` sobre `id:{data.id};request-id:{x-request-id};ts:{ts};`. `data.id` se lee de la consulta y, si falta, del cuerpo.
+  * **Ventana:** `ts` no puede diferir más de 5 minutos de la hora del servidor.
+  * **Falla cerrada:** sin clave secreta configurada, toda notificación responde `401`.
+  * **Límite:** 120 solicitudes por minuto. Cuentan también las que tienen la firma inválida.
+* **Procesamiento:** solo interpreta el tipo (`type`) y el id del pago. Un tipo distinto de `payment`, o un id que no sea numérico o supere 32 caracteres, se ignora. Un cuerpo de más de 16 KB no se interpreta. Deduplica por `x-request-id` durante 48 h: una notificación repetida responde igual que la primera y no se vuelve a encolar.
+* **Idempotencia (spec 10, §4.9):** en el worker, el pago se consulta en Mercado Pago fuera de la transacción. Luego, en una sola transacción, primero se bloquea la cotización con el candado global de disponibilidad y `SELECT ... FOR UPDATE`, y después se inserta el pago con `mp_payment_id` único (insert-on-conflict-do-nothing). Así dos procesos del mismo pago se serializan; si el pago ya estaba registrado, termina sin efectos.
+* **Response `200 OK`:** `{"status": "RECEIVED"}` cuando la notificación quedó encolada o ya se había recibido; `{"status": "IGNORED"}` cuando no es un pago o el id no es válido.
+* **Errores:** `401` (`invalid-webhook-signature`: firma ausente, inválida o fuera de la ventana, o clave secreta no configurada), `429` (`rate-limit-exceeded`), `503` (`event-queue-unavailable`: no se pudo deduplicar o encolar; Mercado Pago reintenta y la tarea periódica es el respaldo). Los logs no incluyen el cuerpo, la firma ni el secreto.
 
 #### Cambios en los contratos de pago por el link de Mercado Pago (spec 10, D9)
-* **`PATCH /payments/{id}/verify` y `POST /overrides/payments/{id}/approve-simultaneous`:** no requieren `event_id` en la petición ni en el panel. Al aprobar, el evento se crea a partir de la cotización (origen `WHATSAPP`, en `AWAITING_SIGNATURE`) y se devuelve en `event_created_id`; el contrato lo emite luego `issue_for_event`. El encargado solo aprueba o rechaza.
-* **Pagos con `payment_method = MERCADO_PAGO`:** `GET /payments` y `GET /payments/{id}` admiten ese valor. No tienen imagen de evidencia (`evidence_path` nulo), por lo que `GET /payments/{id}/evidence` no aplica; el detalle debe exponer los datos de Mercado Pago (id de pago, estado, `date_approved`). Un pago aprobado automáticamente tiene `verified_by_user_id` nulo y la auditoría lo registra como acción del sistema. Los nombres exactos de los campos nuevos los define el constructor.
-* **`POST /payments/advance`:** sin cambios; sigue siendo el camino manual (`YAPE`, `PLIN` o `BANK_TRANSFER`).
-* **`PATCH /payments/{id}/refund`:** sin cambios de contrato; también cubre el pago duplicado de Mercado Pago, que queda en `REFUND_PENDING` y se devuelve a mano (spec 10, sección 9.1).
+* **`PATCH /payments/{id}/verify` y `POST /overrides/payments/{id}/approve-simultaneous`:** no requieren `event_id` en la petición ni en el panel. Al aprobar, el evento se crea a partir de la cotización (origen `WHATSAPP`, en `AWAITING_SIGNATURE`); `verify` lo devuelve en `event_id` y `approve-simultaneous` en `event_created_id`. El contrato lo emite luego `issue_for_event`. El encargado solo aprueba, rechaza o marca el duplicado. Los dos responden `409 advance-already-verified` y `409 quote-not-convertible` (ver cada endpoint).
+* **Pagos con `payment_method = MERCADO_PAGO`:** `GET /payments` y `GET /payments/{id}` admiten ese valor. No tienen imagen de evidencia (`evidence_path` nulo, `has_evidence = false`), por lo que `GET /payments/{id}/evidence` responde `404`; el detalle expone `mp_payment_id`, `mp_date_approved` y `manual_review_reason`. Un pago aprobado automáticamente tiene `verified_by_user_id` nulo y la auditoría lo registra como acción del sistema (`MP_PAYMENT_VERIFIED`).
+* **`POST /payments/advance`:** sin cambios; sigue siendo el camino manual (`YAPE`, `PLIN` o `BANK_TRANSFER`). `MERCADO_PAGO` responde `422`: solo lo registra el sistema.
+* **`POST /manual-bookings/{quote_id}/confirm`:** responde `409 advance-already-verified` si la cotización ya tiene otro adelanto verificado.
+* **`PATCH /payments/{id}/refund`:** `refund_method` pasa a ser opcional y admite `MERCADO_PAGO`; también cubre el pago duplicado de Mercado Pago, que queda en `REFUND_PENDING` y se devuelve a mano (spec 10, sección 9.1).
 
 ---
 
@@ -1276,10 +1301,11 @@ Los usuarios `OPERADOR` solo ven y operan los eventos que tienen asignado su ele
 #### `POST /overrides/payments/{id}/approve-simultaneous`
 * **Descripción:** Resolución manual de un pago en estado `REQUIRES_MANUAL_APPROVAL`, ya sea por superar el umbral `SIMULTANEOUS_SHOWS_THRESHOLD` (3 por defecto) o por cupo lleno al validar (RF-20, RN-04, RN-09, PC-03). La aprobación es un estado del pago, no del evento. Registra `APPROVE_OVERBOOKED_PAYMENT` o `REJECT_OVERBOOKED_PAYMENT` en `audit_logs`. El rechazo por comprobante inválido se hace con `PATCH /payments/{id}/verify`, no con este endpoint.
 * **Seguridad:** Roles `ENCARGADO` o `SUPERADMIN`.
-* **Request Body:** `{"action": "APPROVE", "notes": "Se contrató elenco adicional freelance."}` o `{"action": "REJECT", "notes": "Sin elenco de respaldo."}`
+* **Request Body:** `{"action": "APPROVE", "notes": "Se contrató elenco adicional freelance."}` o `{"action": "REJECT", "notes": "Sin elenco de respaldo."}`. Campos opcionales: `event_id` y `resolution_note` (hasta 1000 caracteres). No admite otros campos.
+* **Revalidación del cupo según el motivo (spec 10, C6):** con `manual_review_reason` `OVERBOOKED` o nulo se aprueba sin revalidar el cupo, como antes. Con `CONFLICT`, `MISMATCH` o `LATE_APPROVAL` se revalida el cupo bajo el candado global de disponibilidad: si el horario está libre o en sobrecupo, se aprueba; si sigue en conflicto, responde `409 slot-still-in-conflict`, salvo que se envíe `resolution_note` con la solución acordada con el cliente. La nota queda en la auditoría de la aprobación.
 * **`event_id` opcional (`APPROVE`):** si se omite en un `ADVANCE` cuya cotización aún no tiene evento (flujo conversacional), el backend crea en la misma transacción el evento `AWAITING_SIGNATURE` con sus reservas de inventario y la copia de `quotes.observations`, sin revalidar el cupo (la aprobación es el sobrecupo autorizado), convierte la cotización a `CONVERTED`, verifica el pago y emite el contrato. Si la cotización ya tiene evento, se reutiliza. Si se envía `event_id`, se conserva el comportamiento anterior.
 * **Response `200 OK`:** con `APPROVE`: `{"payment_id": "...", "validation_status": "VERIFIED", "event_created_id": "evt-77a8..."}`; con `REJECT`: `{"payment_id": "...", "validation_status": "REFUND_PENDING"}`
-* **Errores:** `409` (`invalid-payment-state`, el pago no está en `REQUIRES_MANUAL_APPROVAL`).
+* **Errores:** `409` (`invalid-payment-state`, el pago no está en `REQUIRES_MANUAL_APPROVAL`), `409` (`slot-still-in-conflict`, el horario sigue en conflicto y no se envió `resolution_note`), `409` (`advance-already-verified`, con `APPROVE`, la cotización ya tiene otro adelanto verificado), `409` (`quote-not-convertible`, con `APPROVE`, la cotización ya no admite el evento; corresponde `REJECT` y devolver el pago), `422` (`validation-error`).
 
 ---
 
@@ -1565,6 +1591,9 @@ Bandeja de conversaciones de WhatsApp dentro de EventPro (ADR-10). Chatwoot es l
   | `message.created` | Llega o se registra un mensaje nuevo. | `{"chatwoot_conversation_id": 57, "message": {...}}` (formato de mensaje de `GET /conversations/{id}/messages`). |
   | `message.updated` | Cambia el estado de entrega de un mensaje. | `{"chatwoot_conversation_id": 57, "message": {...}}`. |
   | `handoff.requested` | El bot deriva la conversación a un humano. | `{"chatwoot_conversation_id": 57, "handoff_reason": "CLIENT_REQUEST", "handoff_summary": "...", "client": {"id": "c3d1a7f2-...", "name": "Carlos Ramírez", "phone": "+51999888777"}, "handed_off_at": "2026-10-03T16:40:12Z"}`. |
+  | `payment.attention_required` | Un pago o un aviso de pago necesita a un encargado (spec 10, §4.5). | `{"payment_id": "…", "quote_id": "…", "reason": "CONFLICT", "conversation_id": 57}`. `payment_id` y `conversation_id` pueden ser nulos. |
+
+  Motivos de `payment.attention_required` (`reason`): `RECEIPT_RECEIVED` (captura recibida), `PAYMENT_NOT_FOUND` (el cliente dijo que pagó y no hay pago en Mercado Pago), `OVERBOOKED`, `CONFLICT`, `MISMATCH` (monto, moneda o referencia), `LATE_APPROVAL` (aprobado después del vencimiento del link), `DUPLICATE` (segundo pago de un adelanto ya pagado), `CONTRACT_FAILED` (pago aprobado sin contrato emitido), `LINK_FAILED` y `LINK_TOO_SHORT` (no se envió link). Se publica una vez por pago registrado: reprocesar el mismo pago no lo repite.
 
   Ejemplo de trama:
   ```text
@@ -1589,15 +1618,18 @@ Todos los errores usan `Content-Type: application/problem+json` con los campos `
 | `forbidden` | `403` | El rol no tiene permiso para el endpoint (ver Matriz RBAC). |
 | `not-found` | `404` | El recurso no existe o está fuera del alcance del rol (por ejemplo, un evento no asignado a un `OPERADOR`). |
 | `duplicate-resource` | `409` | Violación de unicidad (correo, teléfono, nombre de catálogo, elenco ya asignado). |
-| `rate-limit-exceeded` | `429` | Se superó el límite de peticiones del endpoint (login, cotización, OTP, enlace de firma). |
-| `invalid-webhook-signature` | `401` | Falta la cabecera `X-Chatwoot-Signature` o `X-Chatwoot-Timestamp` del webhook de Chatwoot, su HMAC no coincide, la marca de tiempo difiere más de 5 minutos de la hora del servidor o `CHATWOOT_WEBHOOK_SECRET` no está configurado. |
-| `event-queue-unavailable` | `503` | El webhook de Chatwoot era válido pero no se pudo deduplicar o encolar el evento (Redis no disponible). |
+| `rate-limit-exceeded` | `429` | Se superó el límite de peticiones del endpoint (login, cotización, OTP, enlace de firma, webhook de Mercado Pago). |
+| `invalid-webhook-signature` | `401` | Webhook de Chatwoot: falta la cabecera `X-Chatwoot-Signature` o `X-Chatwoot-Timestamp`, su HMAC no coincide, la marca de tiempo difiere más de 5 minutos de la hora del servidor o `CHATWOOT_WEBHOOK_SECRET` no está configurado. Webhook de Mercado Pago: falta `x-signature`, su HMAC no coincide, `ts` difiere más de 5 minutos o `MERCADOPAGO_WEBHOOK_SECRET` no está configurado. |
+| `event-queue-unavailable` | `503` | El webhook de Chatwoot o el de Mercado Pago era válido pero no se pudo deduplicar o encolar el evento (Redis no disponible). |
 | `invalid-advance-amount` | `400` | El adelanto no es exactamente el 10% del subtotal de servicios. |
 | `availability-conflict` | `409` | No hay cupo (artistas o inventario) para la fecha y el horario solicitados (RF-09). Puede incluir `alternatives` y `handoff_available`. |
 | `simultaneous-threshold-exceeded` | `409` | Se superaría `SIMULTANEOUS_SHOWS_THRESHOLD` shows simultáneos (RN-04); requiere aprobación manual de un encargado. |
 | `quote-expired` | `410` | La cotización está `EXPIRED` (venció `ADVANCE_DEADLINE_HOURS`). |
 | `invalid-quote-state` | `409` | La acción no es válida en el estado actual de la cotización. |
 | `invalid-payment-state` | `409` | La acción no es válida en el estado actual del pago (por ejemplo, verificar un pago ya `VERIFIED`, o auditar un `ADVANCE`). |
+| `advance-already-verified` | `409` | La cotización ya tiene otro adelanto `VERIFIED`; el pago se marca `DUPLICATE` o se rechaza (spec 10, C12). |
+| `quote-not-convertible` | `409` | Al aprobar un adelanto, la cotización ya no admite crear el evento (vencida, cancelada o en otro estado sin evento); corresponde devolver el pago. |
+| `slot-still-in-conflict` | `409` | Al aprobar un adelanto en revisión por conflicto, discrepancia o aprobación tardía, el horario sigue en conflicto y falta `resolution_note` (spec 10, C6). |
 | `invalid-event-state` | `409` | La acción no es válida en el estado actual del evento. |
 | `invalid-contract-state` | `409` | La acción no es válida en el estado actual del contrato (por ejemplo, firmar un contrato `VOIDED`). |
 | `balance-amount-mismatch` | `400` | El monto cobrado in situ no completa el 100% del saldo pendiente. |

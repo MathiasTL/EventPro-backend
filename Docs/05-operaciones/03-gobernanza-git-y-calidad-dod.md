@@ -54,7 +54,7 @@ Para que una tarea o requerimiento funcional se considere formalmente **FINALIZA
   - Todas las pruebas automatizadas pasan en verde (`pytest -v`).
 - [ ] **Dependencias de Desarrollo:** las herramientas de prueba y calidad (`pytest`, `pytest-cov`, `ruff`, `mypy`, Testcontainers) se instalan desde `requirements-dev.txt`, que extiende `requirements.txt`; no se agregan al archivo de runtime.
 - [ ] **Pruebas de Integración con Testcontainers:** las pruebas que tocan persistencia o bloqueos usan PostgreSQL real levantado con Testcontainers (y Redis real cuando se prueban bloqueos distribuidos); no se sustituye por SQLite ni por mocks de base de datos.
-- [ ] **Mocks para Servicios Externos:** Las pruebas de integración no realizan llamadas reales a Meta WhatsApp ni a Google Maps; utilizan adaptadores mock o stubs.
+- [ ] **Mocks para Servicios Externos:** Las pruebas de integración no realizan llamadas reales a Meta WhatsApp, Google Maps ni Mercado Pago; utilizan adaptadores mock o stubs (`FakePaymentGatewayAdapter` o `httpx.MockTransport` para Mercado Pago).
 - [ ] **Migraciones de BD Actualizadas:** Si hubo cambios de esquema, se incluye la migración de Alembic con `upgrade()` y `downgrade()` funcionales.
 - [ ] **Documentación OpenAPI y Logging:** Los endpoints exponen esquemas de Pydantic con descripciones y ejemplos; las operaciones críticas registran logs estructurados.
 

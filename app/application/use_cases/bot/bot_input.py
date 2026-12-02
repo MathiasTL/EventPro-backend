@@ -24,6 +24,36 @@ SKIP_WORDS = frozenset({"0", "no", "ninguno", "ninguna", "nada", "omitir", "cont
 YES_WORDS = frozenset({"si", "s", "yo proveo la movilidad", "yo la proveo"})
 NO_WORDS = frozenset({"no", "n"})
 
+# "Ya pagué" y variantes (spec 10, 4.2). "Pago" solo no basta: "ya pago" puede ser futuro.
+# "Cancelé" no cuenta: también es anular la reserva.
+_PAID_VERBS = (
+    r"pague|pagamos|pagado|pagada|deposite|depositamos|transferi|transferimos|yapee|yapeamos"
+)
+_ALREADY_PAID = re.compile(
+    rf"\b({_PAID_VERBS})\b"
+    r"|\b(hice|hicimos|realice|realizamos|ya\s+esta)\s+((el|la)\s+)?"
+    r"(pago|deposito|transferencia)\b"
+)
+# Negación a una o dos palabras del verbo: "aún no pagué", "todavía no he pagado", "no hice el
+# pago", "no está pagado". Un "ya" en medio la anula ("no ya pagué" se lee como un sí).
+_NOT_PAID = re.compile(
+    r"\b(no|nunca|ni)\s+((?!ya\b)\w+\s+){0,2}"
+    rf"({_PAID_VERBS}|hice|hicimos|realice|realizamos)\b"
+)
+# Pedido del camino manual: Yape, Plin o transferencia (spec 10, 4.3).
+MANUAL_PAYMENT_WORDS = frozenset(
+    {
+        "yape",
+        "yapear",
+        "plin",
+        "transferencia",
+        "transferir",
+        "deposito",
+        "depositar",
+        "cuenta",
+        "cci",
+    }
+)
 _DATE = re.compile(r"(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{4})")
 _TIME = re.compile(r"(\d{1,2}):(\d{2})")
 _PUNCTUATION = ".,;:!?¡¿\"'"
@@ -43,6 +73,20 @@ def words(normalized: str) -> set[str]:
 
 def asks_for_a_person(normalized: str) -> bool:
     return not HANDOFF_WORDS.isdisjoint(words(normalized))
+
+
+def says_already_paid(normalized: str) -> bool:
+    """Avisa que ya pagó; una negación ("aún no pagué", "no pude pagar") no lo es."""
+
+    return _ALREADY_PAID.search(normalized) is not None and _NOT_PAID.search(normalized) is None
+
+
+def asks_for_manual_payment(normalized: str) -> bool:
+    """Pide pagar por Yape, Plin o transferencia; "ya yapeé" es un aviso de pago, no un pedido."""
+
+    return not says_already_paid(normalized) and not MANUAL_PAYMENT_WORDS.isdisjoint(
+        words(normalized)
+    )
 
 
 def asks_to_restart(normalized: str) -> bool:

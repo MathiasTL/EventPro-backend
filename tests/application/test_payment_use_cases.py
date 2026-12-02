@@ -1,6 +1,7 @@
 from collections.abc import Sequence
 from decimal import Decimal
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
@@ -10,6 +11,7 @@ from app.application.dtos.payment_dto import (
     AuditPaymentInput,
     CreateAdvancePaymentInput,
     PaymentFilters,
+    QuoteApprovalFacts,
     VerifyPaymentInput,
 )
 from app.application.use_cases.payment.audit_payment import AuditPaymentUseCase
@@ -56,6 +58,34 @@ class FakePaymentRepository:
 
     async def count_for_payment(self, filters: PaymentFilters) -> int:
         return len(self._items)
+
+    async def find_verified_advance(self, quote_id: UUID) -> Payment | None:
+        for item in self._items:
+            if (
+                item.concept == PaymentConcept.ADVANCE
+                and item.quote_id == quote_id
+                and item.validation_status is PaymentValidationStatus.VERIFIED
+            ):
+                return item
+        return None
+
+    async def quote_approval_facts(self, quote_ids: Any) -> dict[UUID, QuoteApprovalFacts]:
+        """Cotizaciones siempre en PAYMENT_STARTED y sin evento; el adelanto verificado, si hay."""
+
+        facts = {}
+        for quote_id in set(quote_ids):
+            verified = next(
+                (
+                    item.id
+                    for item in self._items
+                    if item.quote_id == quote_id
+                    and item.concept is PaymentConcept.ADVANCE
+                    and item.validation_status is PaymentValidationStatus.VERIFIED
+                ),
+                None,
+            )
+            facts[quote_id] = QuoteApprovalFacts(QuoteStatus.PAYMENT_STARTED, False, verified)
+        return facts
 
     async def find_active_advance(self, quote_id: UUID) -> Payment | None:
         for item in self._items:

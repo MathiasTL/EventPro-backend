@@ -10,16 +10,30 @@ cliente lo pide, no se le entiende dos veces seguidas o algo falla (US-27).
 
 No confirma por su cuenta: cada turno abre una unidad de trabajo que confirma al salir sin
 error. Los logs llevan identificadores y pasos, nunca el texto del cliente, nombres ni teléfonos.
+
+Con Mercado Pago (spec 10), después del resumen va el link de pago y la sesión espera el pago
+(``AWAITING_PAYMENT``): "ya pagué" lo busca en Mercado Pago, "Yape" envía los datos manuales y
+una captura sigue el camino del comprobante. Si la cotización venció, se prepara una nueva con
+su propio link (4.7); la vencida no se reabre.
+
+Los avisos de pago no derivan (4.5): un comprobante, un pago en revisión, un duplicado o un link
+que no se pudo crear publican ``payment.attention_required`` para el encargado y el bot sigue
+respondiendo. Solo se deriva si el cliente insiste en que pagó sin que aparezca el pago (US-27)
+o pide hablar con un encargado. Si el aviso de un pago no llegó a actualizar la sesión, el
+siguiente mensaje la corrige con el estado guardado del adelanto.
 """
 
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
-from datetime import date, time
+from dataclasses import dataclass, field
+from datetime import date, datetime, time
 from typing import Any
 from uuid import UUID
 
 from app.application.dtos.gateway_event_dto import GatewayEventOutcome, IncomingClientMessage
+from app.application.dtos.language_model_dto import LlmMessage, LlmRole
 from app.application.dtos.messaging_dto import ConversationStatus
+from app.application.dtos.payment_attention_dto import PaymentAttention, PaymentAttentionReason
+from app.application.dtos.payment_link_dto import PaymentCheckStatus
 from app.application.dtos.quote_dto import ClientInput, CreateQuoteInput, QuoteExtraInput
 from app.application.ports.output.bot_unit_of_work_port import BotTransaction, BotUnitOfWork
 from app.application.ports.output.cache_lock_port import ICacheLockPort
@@ -27,9 +41,11 @@ from app.application.ports.output.clock_port import IClockPort
 from app.application.ports.output.conversation_session_port import IConversationSessionPort
 from app.application.ports.output.language_model_port import LanguageModelError
 from app.application.ports.output.messaging_port import IMessagingPort
+from app.application.ports.output.payment_attention_port import IPaymentAttentionPort
 from app.application.use_cases.bot import bot_messages as texts
-from app.application.use_cases.bot.agent_engine import ConversationAgent
-from app.application.use_cases.bot.agent_session import AgentSession
+from app.application.use_cases.bot import bot_payments as payments
+from app.application.use_cases.bot.agent_engine import ATTACHMENT_PLACEHOLDER, ConversationAgent
+from app.application.use_cases.bot.agent_session import AgentSession, trim_history
 from app.application.use_cases.bot.bot_handoff import (
     BotHandoffRecorder,
     agent_summary,
@@ -43,17 +59,20 @@ from app.application.use_cases.bot.bot_input import (
     SKIP_WORDS,
     YES_WORDS,
     asks_for_a_person,
+    asks_for_manual_payment,
     asks_to_restart,
     normalize,
     parse_date,
     parse_time,
     pick_many,
     pick_option,
+    says_already_paid,
 )
 from app.application.use_cases.bot.bot_session import BotSession, BotStep, MenuOption
 from app.application.use_cases.bot.payment_receipt import (
     RECEIPT_HANDOFF_REASON,
     PaymentReceiptHandler,
+    ReceiptResult,
     has_attachments,
 )
 from app.core.logging import get_logger
@@ -69,8 +88,9 @@ from app.domain.value_objects.outbox import MessageType
 
 # Respuestas seguidas sin entender antes de pasar la conversación a un encargado.
 MAX_MISSES = 2
-# Un turno es corto: el cerrojo evita que dos mensajes seguidos del mismo cliente se pisen.
-LOCK_TTL_SECONDS = 30
+# El cerrojo evita que dos mensajes seguidos del mismo cliente se pisen. Dura lo mismo que el
+# trabajo del worker (GATEWAY_EVENT_TIMEOUT_SECONDS): un turno con Mercado Pago no lo supera.
+LOCK_TTL_SECONDS = 60
 LOCK_WAIT_SECONDS = 10.0
 DISTRICTS = ("Lima", "Callao")
 _MIN_ADDRESS_LENGTH = 5
@@ -97,6 +117,15 @@ class _HandoffChosen(Exception):
     """El cliente eligió hablar con un encargado en un menú."""
 
 
+@dataclass(frozen=True)
+class _PendingHandoff:
+    """Derivación que se ejecuta después de confirmar el turno (el turno sí debe quedar)."""
+
+    reply: str
+    reason: str
+    note: str
+
+
 @dataclass
 class _Turn:
     tx: BotTransaction
@@ -104,6 +133,18 @@ class _Turn:
     message: IncomingClientMessage
     text: str
     normalized: str
+    handoff: _PendingHandoff | None = None
+    # Avisos al encargado (4.5) que se publican después de confirmar el turno.
+    attention: list[PaymentAttention] = field(default_factory=list)
+
+    def notify_manager(self, reason: PaymentAttentionReason, quote_id: str | UUID | None) -> None:
+        self.attention.append(
+            PaymentAttention(
+                reason=reason,
+                quote_id=UUID(str(quote_id)) if quote_id else None,
+                conversation_id=self.message.conversation_id,
+            )
+        )
 
 
 _Action = Callable[[_Turn], Awaitable[str]]
@@ -121,6 +162,8 @@ class HandleIncomingMessage:
         agent: ConversationAgent | None = None,
         handoffs: BotHandoffRecorder | None = None,
         receipts: PaymentReceiptHandler | None = None,
+        attention: IPaymentAttentionPort | None = None,
+        payment_handoff: bool = False,
     ) -> None:
         self._unit_of_work = unit_of_work
         self._sessions = sessions
@@ -130,6 +173,9 @@ class HandleIncomingMessage:
         self._agent = agent
         self._handoffs = handoffs
         self._receipts = receipts
+        self._attention = attention
+        # PAYMENT_ATTENTION_HANDOFF: los avisos de pago también derivan a un encargado.
+        self._payment_handoff = payment_handoff
 
     async def execute(self, message: IncomingClientMessage) -> GatewayEventOutcome:
         """``APPLIED`` si el bot respondió; ``IGNORED`` si no le tocaba o ya lo había hecho."""
@@ -160,6 +206,7 @@ class HandleIncomingMessage:
         if stored is not None and stored.get("last_message_id") == message.external_message_id:
             get_logger("bot").info("bot_message_duplicate", conversation_id=message.conversation_id)
             return GatewayEventOutcome.IGNORED
+        stored = await self._reconcile(message.conversation_id, stored)
         text = message.content.strip()
         normalized = normalize(text)
         if asks_for_a_person(normalized):
@@ -197,7 +244,13 @@ class HandleIncomingMessage:
     async def _on_receipt(
         self, message: IncomingClientMessage, awaiting: "_AwaitingReceipt"
     ) -> GatewayEventOutcome:
-        """Comprobante del cliente (ambos motores): lo registra y deriva, o pide reenviarlo."""
+        """Comprobante del cliente (ambos motores): lo registra y avisa al encargado (4.5).
+
+        Con ``PAYMENT_ATTENTION_HANDOFF`` el comprobante deriva a un encargado como en develop
+        (motivo ``PAYMENT_RECEIPT``); sin la bandera el bot responde y sigue atendiendo. Si no se
+        pudo descargar o guardar, nunca dice que quedó registrado y siempre deriva, con una nota
+        que explica qué falló. En todos los casos se publica el aviso de pago.
+        """
 
         receipts = self._receipts
         if receipts is None:
@@ -215,18 +268,72 @@ class HandleIncomingMessage:
                 message, texts.HANDOFF_ERROR, reason="error", summary=awaiting.summary
             )
             return GatewayEventOutcome.APPLIED
-        if result.handoff:
+        note = result.handoff_note
+        if note is None and self._payment_handoff and result.attention is not None:
+            note = payments.attention_note(result.attention)
+        if note is not None:
             await self._handoff(
                 message,
                 result.reply,
                 reason=RECEIPT_HANDOFF_REASON,
-                summary=receipt_summary(awaiting.summary),
+                summary=receipt_summary(awaiting.summary, note),
             )
+            await self._notify_receipt(message, awaiting, result)
             return GatewayEventOutcome.APPLIED
         await self._reply_alone(message, result.reply)
-        awaiting.session.last_message_id = message.external_message_id
-        await self._sessions.save(message.conversation_id, awaiting.session.to_dict())
+        session = _after_receipt(awaiting, result)
+        session["last_message_id"] = message.external_message_id
+        await self._sessions.save(message.conversation_id, session)
+        await self._notify_receipt(message, awaiting, result)
         return GatewayEventOutcome.APPLIED
+
+    async def _notify_receipt(
+        self, message: IncomingClientMessage, awaiting: "_AwaitingReceipt", result: ReceiptResult
+    ) -> None:
+        if result.attention is not None:
+            await self._notify_manager(
+                PaymentAttention(
+                    reason=result.attention,
+                    quote_id=awaiting.quote_id,
+                    payment_id=result.payment_id,
+                    conversation_id=message.conversation_id,
+                )
+            )
+
+    async def _reconcile(
+        self, conversation_id: int, stored: dict[str, Any] | None
+    ) -> dict[str, Any] | None:
+        """Corrige una sesión que espera un pago ya resuelto (el aviso no llegó a guardarla).
+
+        El mensaje al cliente salió en la transacción del pago; aquí solo se mueve la sesión al
+        paso que corresponde, para que el bot no vuelva a ofrecer el link de un pago hecho.
+        """
+
+        quote_id = payments.waiting_quote(stored)
+        if quote_id is None:
+            return stored
+        try:
+            async with self._unit_of_work() as tx:
+                state = await payments.stored_payment_state(tx, quote_id)
+        except Exception as error:
+            get_logger("bot").warning(
+                "bot_payment_state_failed",
+                conversation_id=conversation_id,
+                error_type=type(error).__name__,
+            )
+            return stored
+        updated = payments.apply_payment_state(stored, quote_id, state) if state else None
+        if updated is None:
+            return stored
+        await self._sessions.save(conversation_id, updated)
+        get_logger("bot").info(
+            "bot_payment_state_reconciled", conversation_id=conversation_id, state=state
+        )
+        return updated
+
+    async def _notify_manager(self, attention: PaymentAttention) -> None:
+        if self._attention is not None:
+            await self._attention.notify(attention)
 
     async def _run_agent(
         self, message: IncomingClientMessage, session: AgentSession
@@ -256,11 +363,14 @@ class HandleIncomingMessage:
             )
             return GatewayEventOutcome.APPLIED
         if result.handoff is not None:
+            summary = agent_summary(session)
             await self._handoff(
                 message,
                 result.handoff.reply,
                 reason=result.handoff.reason,
-                summary=agent_summary(session),
+                summary=receipt_summary(summary, result.handoff.note)
+                if result.handoff.note
+                else summary,
             )
             return GatewayEventOutcome.APPLIED
         session.last_message_id = message.external_message_id
@@ -279,10 +389,13 @@ class HandleIncomingMessage:
     ) -> GatewayEventOutcome:
         snapshot = session.to_dict()
         log = get_logger("bot")
+        turn: _Turn | None = None
         try:
             async with self._unit_of_work() as tx:
-                reply = await action(_Turn(tx, session, message, text, normalized))
-                await self._send(tx, message, reply)
+                turn = _Turn(tx, session, message, text, normalized)
+                reply = await action(turn)
+                if reply:
+                    await self._send(tx, message, reply)
         except _NotUnderstood as miss:
             return await self._on_miss(message, snapshot, miss.hint)
         except _HandoffChosen:
@@ -328,6 +441,17 @@ class HandleIncomingMessage:
             return GatewayEventOutcome.APPLIED
         else:
             session.misses = 0
+            for attention in turn.attention if turn is not None else ():
+                await self._notify_manager(attention)
+            pending = turn.handoff if turn is not None else None
+            if pending is not None:
+                await self._handoff(
+                    message,
+                    pending.reply,
+                    reason=pending.reason,
+                    summary=receipt_summary(menu_summary(session), pending.note),
+                )
+                return GatewayEventOutcome.APPLIED
             await self._save(message, session)
             return GatewayEventOutcome.APPLIED
         # Reacción a un error de negocio: el turno se revirtió, la respuesta va en otro.
@@ -435,6 +559,9 @@ class HandleIncomingMessage:
             BotStep.CONFIRM: self._on_confirm,
             BotStep.ALTERNATIVES: self._on_alternatives,
             BotStep.PAID: self._on_paid,
+            BotStep.AWAITING_PAYMENT: self._on_awaiting_payment,
+            BotStep.PAYMENT_APPROVED: self._on_payment_approved,
+            BotStep.PAYMENT_IN_REVIEW: self._on_payment_in_review,
         }
         return await handlers[turn.session.step](turn)
 
@@ -573,7 +700,13 @@ class HandleIncomingMessage:
         return await self._create_quote(turn)
 
     async def _create_quote(self, turn: _Turn) -> str:
-        """Crea la cotización; el resumen se encola en esta misma transacción (US-07)."""
+        """Crea la cotización y su link de pago; todo se encola en esta transacción (US-07).
+
+        Con link: resumen y, en otro mensaje, el link. Sin credenciales: el resumen y la opción
+        de pagar por Yape o transferencia, como siempre. Si el link falló o la vigencia es corta:
+        resumen, datos de pago manual y aviso al encargado; el bot sigue esperando la captura
+        (spec 10, 4.5 y 9.1).
+        """
 
         session = turn.session
         quote = await turn.tx.create_quote.execute(
@@ -595,9 +728,40 @@ class HandleIncomingMessage:
         )
         await link_created_quote(turn.tx, turn.message.conversation_id, quote, self._clock.utcnow())
         session.quote_id = str(quote.quote_id)
-        session.options = [MenuOption("pay", texts.PAY_ADVANCE)]
-        session.step = BotStep.CONFIRM
-        return f"{texts.quote_summary(session, quote)}\n\n{texts.prompt(session)}"
+        session.quote_expires_at = quote.expires_at.isoformat()
+        session.payment_link_url = session.payment_link_expires_at = None
+        session.link_voided = False
+        session.payment_checks = 0
+        summary = texts.quote_summary(session, quote)
+        result = await payments.create_link(turn.tx, quote.quote_id)
+        if result.link is not None:
+            await self._send(turn.tx, turn.message, summary)
+            session.payment_link_url = result.link.checkout_url
+            session.payment_link_expires_at = result.link.expires_at.isoformat()
+            session.options = []
+            session.step = BotStep.AWAITING_PAYMENT
+            return texts.payment_link_message(
+                advance=quote.advance_amount,
+                checkout_url=result.link.checkout_url,
+                expires_at=result.link.expires_at,
+            )
+        if not result.needs_manager:
+            session.options = [MenuOption("pay", texts.PAY_ADVANCE)]
+            session.step = BotStep.CONFIRM
+            return f"{summary}\n\n{texts.prompt(session)}"
+        await self._send(turn.tx, turn.message, summary)
+        manual = await turn.tx.pay_advance.execute(quote.quote_id)
+        session.options = []
+        session.step = BotStep.PAID
+        attention = payments.link_attention(result.reason)
+        turn.notify_manager(attention, quote.quote_id)
+        if self._payment_handoff:
+            turn.handoff = _PendingHandoff(
+                texts.PAYMENT_ATTENTION_HANDOFF,
+                payments.PAYMENT_HANDOFF_REASON,
+                payments.attention_note(attention),
+            )
+        return f"{texts.PAYMENT_LINK_UNAVAILABLE}\n\n{texts.payment_instructions(manual)}"
 
     async def _on_confirm(self, turn: _Turn) -> str:
         session = turn.session
@@ -613,6 +777,9 @@ class HandleIncomingMessage:
 
     async def _on_alternatives(self, turn: _Turn) -> str:
         session = turn.session
+        if session.link_voided and session.quote_id and says_already_paid(turn.normalized):
+            # 4.4: Mercado Pago pudo cobrar el link antes de que se aplicara su anulación.
+            return await self._check_payment(turn, renew=False)
         option = _require(pick_option(turn.normalized, session.options))
         if option.key == "handoff":
             raise _HandoffChosen
@@ -624,7 +791,94 @@ class HandleIncomingMessage:
 
     async def _on_paid(self, turn: _Turn) -> str:
         # Los comprobantes (adjuntos) los atiende ``_on_receipt`` antes de llegar aquí.
+        if says_already_paid(turn.normalized):
+            # 4.3.4: primero se busca en Mercado Pago; si no está, se pide la captura.
+            return await self._check_payment(turn, renew=False)
         return texts.ALREADY_PAID
+
+    async def _on_awaiting_payment(self, turn: _Turn) -> str:
+        """Link enviado: "ya pagué", Yape o transferencia, o un recordatorio del link."""
+
+        session = turn.session
+        if says_already_paid(turn.normalized):
+            return await self._check_payment(turn, renew=True)
+        if self._quote_expired(session):
+            return await self._renew_quote(turn)
+        if asks_for_manual_payment(turn.normalized):
+            try:
+                manual = await turn.tx.pay_advance.execute(UUID(_text(session.quote_id)))
+            except QuoteExpiredError:
+                return await self._renew_quote(turn)
+            # Sigue esperando el pago: el link vale igual y "ya pagué" lo sigue buscando.
+            return texts.payment_instructions(manual)
+        url, expires_at = session.payment_link_url, session.payment_link_expires_at
+        if url and expires_at and self._clock.utcnow() < datetime.fromisoformat(expires_at):
+            return texts.payment_link_reminder(
+                checkout_url=url, expires_at=datetime.fromisoformat(expires_at)
+            )
+        return texts.PAYMENT_LINK_EXPIRED
+
+    async def _on_payment_approved(self, turn: _Turn) -> str:
+        return texts.PAYMENT_APPROVED_FOLLOW_UP
+
+    async def _on_payment_in_review(self, turn: _Turn) -> str:
+        # Un encargado valida el pago; si lo aprueba, la sesión avanza al siguiente mensaje.
+        return texts.PAYMENT_IN_REVIEW_FOLLOW_UP
+
+    async def _check_payment(self, turn: _Turn, *, renew: bool) -> str:
+        """4.2: busca el pago en Mercado Pago y responde según lo encontrado.
+
+        Un pago registrado en esta comprobación ya dejó su aviso en el outbox (misma transacción
+        que el pago): el bot no lo repite y solo mueve la sesión.
+        """
+
+        session = turn.session
+        result = await payments.check(turn.tx, UUID(_text(session.quote_id)))
+        if result.status is PaymentCheckStatus.GATEWAY_DISABLED:
+            # Sin Mercado Pago no hay dónde buscar el pago: la respuesta de develop.
+            return texts.ALREADY_PAID
+        state = payments.state_for(result.status)
+        if state is not None:
+            session.payment_checks = 0
+            session.options = []
+            session.step = (
+                BotStep.PAYMENT_APPROVED
+                if state is payments.PaymentState.APPROVED
+                else BotStep.PAYMENT_IN_REVIEW
+            )
+            note = payments.check_handoff_note(result) if self._payment_handoff else None
+            if note is not None:
+                turn.handoff = _PendingHandoff(
+                    texts.PAYMENT_ATTENTION_HANDOFF, payments.PAYMENT_HANDOFF_REASON, note
+                )
+            return payments.check_reply(result) or ""
+        if renew and result.quote_expired:
+            return await self._renew_quote(turn)
+        session.payment_checks += 1
+        turn.notify_manager(PaymentAttentionReason.PAYMENT_NOT_FOUND, session.quote_id)
+        if session.payment_checks >= payments.MAX_PAYMENT_CHECKS:
+            # El cliente insiste (US-27): ahora sí se deriva a un encargado.
+            turn.handoff = _PendingHandoff(
+                texts.PAYMENT_NOT_FOUND_HANDOFF,
+                "payment_not_found",
+                payments.PAYMENT_NOT_FOUND_NOTE,
+            )
+            return ""
+        if session.step is BotStep.ALTERNATIVES:
+            # Tras un link anulado el cliente sigue eligiendo otra fecha o un encargado.
+            return f"{texts.PAYMENT_NOT_REFLECTED}\n\n{texts.menu(session.options)}"
+        return texts.PAYMENT_NOT_REFLECTED
+
+    async def _renew_quote(self, turn: _Turn) -> str:
+        """4.7: la cotización venció; se crea una nueva con los mismos datos y su propio link."""
+
+        await self._send(turn.tx, turn.message, texts.QUOTE_RENEWED)
+        return await self._create_quote(turn)
+
+    def _quote_expired(self, session: BotSession) -> bool:
+        if not session.quote_expires_at:
+            return False
+        return self._clock.utcnow() >= datetime.fromisoformat(session.quote_expires_at)
 
     def _offer_alternatives(self, session: BotSession, error: AvailabilityRejectedError) -> str:
         options = [
@@ -642,6 +896,18 @@ class HandleIncomingMessage:
         return texts.prompt(session)
 
 
+# Pasos en que una captura es un comprobante de pago (C3); tras la aprobación, la captura
+# avisa al encargado de un posible duplicado (C7).
+_PAYMENT_STEPS = frozenset(
+    {
+        BotStep.PAID,
+        BotStep.AWAITING_PAYMENT,
+        BotStep.PAYMENT_APPROVED,
+        BotStep.PAYMENT_IN_REVIEW,
+    }
+)
+
+
 @dataclass(frozen=True)
 class _AwaitingReceipt:
     """Sesión de un cliente que ya inició el pago y debe enviar su comprobante."""
@@ -656,13 +922,38 @@ def _awaiting_receipt(stored: dict[str, Any] | None) -> _AwaitingReceipt | None:
         return None
     menu = BotSession.from_dict(dict(stored))
     if menu is not None:
-        if menu.step is BotStep.PAID and menu.quote_id:
+        if menu.step in _PAYMENT_STEPS and menu.quote_id:
             return _AwaitingReceipt(menu, UUID(menu.quote_id), menu_summary(menu))
         return None
     agent = AgentSession.from_dict(stored)
     if agent is not None and agent.payment_started and agent.quote_id:
         return _AwaitingReceipt(agent, UUID(agent.quote_id), agent_summary(agent))
     return None
+
+
+def _after_receipt(awaiting: _AwaitingReceipt, result: ReceiptResult) -> dict[str, Any]:
+    """Sesión tras el comprobante: en revisión (o aprobada, si ya estaba pagado)."""
+
+    session = awaiting.session
+    if isinstance(session, BotSession):
+        current = session.to_dict()
+        if result.state is None:
+            return current
+        moved = payments.apply_payment_state(current, awaiting.quote_id, result.state)
+        return moved if moved is not None else current
+    if result.state is not None:
+        if session.payment_state != payments.PaymentState.APPROVED.value:
+            session.payment_state = result.state.value
+        session.payment_checks = 0
+    # El agente no vio este turno: queda en su historial para el siguiente.
+    session.history = trim_history(
+        [
+            *session.history,
+            LlmMessage(LlmRole.USER, ATTACHMENT_PLACEHOLDER),
+            LlmMessage(LlmRole.ASSISTANT, result.reply),
+        ]
+    )
+    return session.to_dict()
 
 
 def _restore(snapshot: dict[str, Any]) -> BotSession:

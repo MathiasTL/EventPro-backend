@@ -30,7 +30,7 @@ from app.infrastructure.adapters.primary.web.v1 import (
     quotes_router,
     users_router,
 )
-from app.infrastructure.adapters.primary.webhooks import chatwoot_webhook
+from app.infrastructure.adapters.primary.webhooks import chatwoot_webhook, mercado_pago_webhook
 from app.infrastructure.di.containers import shutdown_infrastructure
 
 SECURITY_HEADERS = {
@@ -100,6 +100,8 @@ def create_app() -> FastAPI:
     application.include_router(conversations_router.router, prefix=settings.api_v1_prefix)
     # Siempre registrada: sin secreto configurado responde 401, así no depende de la configuración.
     application.include_router(chatwoot_webhook.router, prefix=settings.api_v1_prefix)
+    # Igual que Chatwoot: sin MERCADOPAGO_WEBHOOK_SECRET responde 401; pública en el proxy.
+    application.include_router(mercado_pago_webhook.router, prefix=settings.api_v1_prefix)
     return application
 
 

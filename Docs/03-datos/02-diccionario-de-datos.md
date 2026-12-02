@@ -195,11 +195,11 @@ Registra las solicitudes de cotización generadas por WhatsApp o por panel admin
 | `sent_at` | `TIMESTAMPTZ` | NO | - | - | Momento de envío al cliente; inicia el plazo del adelanto y el cómputo de `AVAILABILITY_RECHECK_MINUTES`. |
 | `expires_at` | `TIMESTAMPTZ` | NO | - | INDEX | `sent_at` + `ADVANCE_DEADLINE_HOURS`; al vencer sin comprobante la cotización pasa a `EXPIRED`. |
 | `cancellation_reason` | `TEXT` | SÍ | `NULL` | - | Motivo de la cancelación manual (`CANCELLED`). |
-| Preferencia y link de pago de Mercado Pago | Por definir | SÍ | `NULL` | - | Columnas nuevas por definir (id de la preferencia, URL del link, fecha de vencimiento del link y marca de link anulado; spec 10, secciones 4.1, 4.4 y 9.1). Nombres, tipos y si viven en `quotes` o en una tabla propia: nombre a definir por el constructor (spec 10, sección 10). |
 | `created_at` | `TIMESTAMPTZ` | NO | `CURRENT_TIMESTAMP` | - | Fecha y hora de generación. |
 
 *Restricciones de tabla:*
 * Una cotización `MANUAL` (RF-23) sigue el mismo ciclo de vida; el evento y el contrato se crean cuando el adelanto es registrado y validado.
+* El link de pago de Mercado Pago no agrega columnas a `quotes`: vive en `quote_payment_links` (sección 2.24), con a lo sumo un link por cotización.
 
 ---
 
@@ -298,9 +298,9 @@ Registro de pagos de una cotización: adelanto (`ADVANCE`, con ciclo de verifica
 | `quote_id` | `UUID` | NO | - | FK (`quotes.id`), INDEX | Cotización a la que pertenece el pago. |
 | `event_id` | `UUID` | SÍ | `NULL` | FK (`events.id`), INDEX | Evento asociado; nulo mientras el adelanto no se valida (el evento aún no existe). |
 | `concept` | `VARCHAR(20)` | NO | - | CHECK in (`ADVANCE`, `BALANCE`, `EXTENSION`) | Concepto del pago. |
-| `payment_method` | `VARCHAR(30)` | NO | - | CHECK in (`YAPE`, `PLIN`, `BANK_TRANSFER`, `CASH`, `UNSPECIFIED`, `MERCADO_PAGO`) | Medio de pago utilizado; `UNSPECIFIED` lo asigna el bot al registrar un comprobante recibido por WhatsApp. UI: «Yape», «Plin», «Transferencia bancaria», «Efectivo», «Por confirmar», «Mercado Pago». `MERCADO_PAGO` se agrega para el link de pago del adelanto (spec 10, sección 9.1); requiere ampliar el CHECK `ck_payments_payment_method` en una migración nueva. |
+| `payment_method` | `VARCHAR(30)` | NO | - | CHECK in (`YAPE`, `PLIN`, `BANK_TRANSFER`, `CASH`, `UNSPECIFIED`, `MERCADO_PAGO`) | Medio de pago utilizado; `UNSPECIFIED` lo asigna el bot al registrar un comprobante recibido por WhatsApp (migración `0011_payment_receipt`). UI: «Yape», «Plin», «Transferencia bancaria», «Efectivo», «Por confirmar», «Mercado Pago». `MERCADO_PAGO` lo asigna solo el sistema al registrar un pago del link del adelanto (migración `0012_mercado_pago_link`, CHECK `ck_payments_payment_method`); el personal no puede registrar pagos con ese medio, pero sí devolverlos con él. |
 | `amount` | `NUMERIC(10,2)` | NO | - | CHECK (`amount > 0`) | Monto pagado en Soles (PEN). |
-| `evidence_path` | `VARCHAR(255)` | NO (SÍ si `payment_method = MERCADO_PAGO`) | - | - | Ruta de la evidencia: captura del comprobante (`ADVANCE`) o foto tomada in situ de la pantalla de Yape/Plin o del efectivo (`BALANCE`, `EXTENSION`). Es nulo solo cuando el medio es `MERCADO_PAGO` (sin imagen; la pantalla de evidencia muestra los datos del pago). Requiere migración nueva (spec 10, sección 9.1). |
+| `evidence_path` | `VARCHAR(255)` | SÍ | `NULL` | CHECK `ck_payments_evidence_by_method` | Ruta de la evidencia: captura del comprobante (`ADVANCE`) o foto tomada in situ de la pantalla de Yape/Plin o del efectivo (`BALANCE`, `EXTENSION`). Es nulo si y solo si el medio es `MERCADO_PAGO` (sin imagen; el panel muestra los datos del pago). |
 | `transaction_reference` | `VARCHAR(60)` | SÍ | `NULL` | - | Número de operación bancaria o de Yape. |
 | `validation_status` | `VARCHAR(30)` | NO | `'PENDING_VERIFICATION'` | CHECK in (`PENDING_VERIFICATION`, `REQUIRES_MANUAL_APPROVAL`, `VERIFIED`, `REJECTED`, `REFUND_PENDING`, `REFUNDED`) | Estado del pago (ver RN, sección 3.2). Los pagos `BALANCE` y `EXTENSION` nacen en `VERIFIED`. |
 | `rejection_reason` | `TEXT` | SÍ | `NULL` | - | Motivo de rechazo para el flujo de reintento. |
@@ -311,14 +311,22 @@ Registro de pagos de una cotización: adelanto (`ADVANCE`, con ciclo de verifica
 | `audited_by_user_id` | `UUID` | SÍ | `NULL` | FK (`users.id`), INDEX | Encargado que revisó o marcó el cobro. |
 | `audited_at` | `TIMESTAMPTZ` | SÍ | `NULL` | - | Fecha y hora de la auditoría. |
 | `audit_notes` | `TEXT` | SÍ | `NULL` | - | Observaciones de la auditoría (obligatorias al marcar `FLAGGED`). |
-| `mp_payment_id` | Por definir (identificador de pago de Mercado Pago) | SÍ | `NULL` | UNIQUE (índice único) | Identificador del pago en Mercado Pago. Garantiza la idempotencia de `ProcessMercadoPagoPayment` (spec 10, sección 4.9). Columna nueva; el nombre y el tipo finales los define el constructor. |
+| `mp_payment_id` | `VARCHAR(32)` | SÍ | `NULL` | UNIQUE (`uq_payments_mp_payment_id`); CHECK `ck_payments_mp_payment_id_by_method` | Identificador del pago en Mercado Pago. Existe si y solo si el medio es `MERCADO_PAGO`. El índice único garantiza la idempotencia de `ProcessMercadoPagoPayment` (spec 10, sección 4.9). |
+| `mp_date_approved` | `TIMESTAMPTZ` | SÍ | `NULL` | CHECK `ck_payments_mercado_pago_advance` | `date_approved` del pago en Mercado Pago; obligatoria en un pago `MERCADO_PAGO`. Decide si el pago llegó dentro de la vigencia del link (spec 10, sección 4.8). |
+| `manual_review_reason` | `VARCHAR(20)` | SÍ | `NULL` | CHECK `ck_payments_manual_review_reason` | Por qué el adelanto espera a un encargado: `OVERBOOKED` (sobrecupo), `CONFLICT` (horario ocupado), `MISMATCH` (monto, moneda o referencia distintos), `LATE_APPROVAL` (aprobado después del vencimiento del link) o `DUPLICATE` (segundo adelanto de una cotización ya pagada). Decide si al aprobar se revalida el cupo (spec 10, C6). Nulo en los demás pagos. |
 | `created_at` | `TIMESTAMPTZ` | NO | `CURRENT_TIMESTAMP` | - | Fecha de carga o registro del pago. |
 
 *Restricciones de tabla:*
 * `CHECK ((concept = 'ADVANCE') = (audit_status IS NULL))`: solo los cobros in situ se auditan.
 * `CHECK (concept = 'ADVANCE' OR (validation_status = 'VERIFIED' AND registered_by_user_id IS NOT NULL AND event_id IS NOT NULL))`: `BALANCE` y `EXTENSION` se registran como verificados, por un usuario identificado y sobre un evento existente.
 * `CHECK (audit_status IS DISTINCT FROM 'FLAGGED' OR audit_notes IS NOT NULL)`
-* Spec 10 (sección 9.1): `evidence_path` puede ser nulo solo cuando `payment_method = 'MERCADO_PAGO'`, y `verified_by_user_id` puede ser nulo en un pago `VERIFIED` solo con ese medio. La forma exacta de estas restricciones la define el constructor. El pago duplicado de Mercado Pago pasa a `REFUND_PENDING` sin evento (nueva transición de dominio).
+* `ck_payments_payment_method`: `payment_method IN ('YAPE', 'PLIN', 'BANK_TRANSFER', 'CASH', 'UNSPECIFIED', 'MERCADO_PAGO')`.
+* `ck_payments_evidence_by_method`: `(payment_method = 'MERCADO_PAGO') = (evidence_path IS NULL)`.
+* `ck_payments_mp_payment_id_by_method`: `(payment_method = 'MERCADO_PAGO') = (mp_payment_id IS NOT NULL)`.
+* `ck_payments_mercado_pago_advance`: `payment_method <> 'MERCADO_PAGO' OR (concept = 'ADVANCE' AND mp_date_approved IS NOT NULL)`.
+* `ck_payments_manual_review_reason`: `manual_review_reason IS NULL OR (concept = 'ADVANCE' AND manual_review_reason IN ('OVERBOOKED', 'CONFLICT', 'MISMATCH', 'LATE_APPROVAL', 'DUPLICATE'))`.
+* **Un solo adelanto verificado por cotización:** índice único parcial `uq_payments_verified_advance` sobre `(quote_id)` `WHERE concept = 'ADVANCE' AND validation_status = 'VERIFIED'` (migración `0014_single_verified_advance`). La migración falla, nombrando las cotizaciones, si ya hay duplicados; se resuelven dejando el que sobra en `REFUND_PENDING` o `REJECTED`. El repositorio traduce la violación a `409 advance-already-verified` (spec 10, C12).
+* `verified_by_user_id` es nulo en un pago `MERCADO_PAGO` que el sistema verificó solo; la auditoría lo registra con la acción `MP_PAYMENT_VERIFIED` y sin usuario. El pago duplicado pasa a `REFUND_PENDING` sin evento.
 
 ---
 
@@ -420,6 +428,8 @@ Bitácora de auditoría para trazabilidad de decisiones críticas y procesos de 
 
 La revisión `0007_contract_management` amplía el CHECK de `action` con `CONTRACT_ISSUED`, `CONTRACT_LINK_RESENT`, `CONTRACT_REGENERATED` y `CONTRACT_VOIDED`. Estas acciones registran la gestión administrativa; no contienen tokens u OTP. El vocabulario previo de la tabla se conserva.
 
+La revisión `0013_mp_payment_audit_action` agrega `MP_PAYMENT_VERIFIED`: el sistema verificó un pago de Mercado Pago con cupo. Se registra con `user_id` nulo. Su `downgrade` falla si ya hay registros con esa acción.
+
 | Columna | Tipo | Nulo | Default | Restricciones | Descripción |
 | :--- | :--- | :---: | :--- | :--- | :--- |
 | `id` | `UUID` | NO | `gen_random_uuid()` | PK | Identificador del log. |
@@ -500,3 +510,26 @@ US-21 / PC-09: una instantánea insertada en la misma transacción que el cierre
 `verified_extension_amount`). Importes como cadenas decimales con dos posiciones.
 Los costos históricos originales no pueden recuperarse: `LEGACY_BACKFILL` usa el
 catálogo vigente, incluidos artículos inactivos referenciados, sin fabricar pagos.
+
+---
+
+### 2.24 Tabla: `quote_payment_links`
+Link de pago de Mercado Pago (Checkout Pro) del adelanto de una cotización (spec 10, secciones 4.1, 4.4 y 9.1; migraciones `0012_mercado_pago_link` y `0015_link_last_polled_at`). Vive en una tabla propia y no en `quotes` porque tiene su propio ciclo de vida (anulación por conflicto, D5).
+
+| Columna | Tipo | Nulo | Default | Restricciones | Descripción |
+| :--- | :--- | :---: | :--- | :--- | :--- |
+| `id` | `UUID` | NO | `gen_random_uuid()` | PK | Identificador del link. |
+| `quote_id` | `UUID` | NO | - | FK (`quotes.id`), UNIQUE | Cotización del link. Única: no se crea un segundo link para la misma cotización (D4). |
+| `preference_id` | `VARCHAR(64)` | NO | - | UNIQUE | Id de la preferencia en Mercado Pago. |
+| `checkout_url` | `TEXT` | NO | - | - | URL de pago (`init_point` de la preferencia). |
+| `expires_at` | `TIMESTAMPTZ` | NO | - | INDEX (`status`, `expires_at`) | Vencimiento del link (D3): lo primero entre `quotes.expires_at` y 24 horas antes del evento. |
+| `status` | `VARCHAR(10)` | NO | `'ACTIVE'` | CHECK in (`ACTIVE`, `VOIDED`) | `VOIDED` si se anuló porque otro pago ocupó el horario (D5). Un link vencido sigue `ACTIVE`: el vencimiento se lee de `expires_at`. |
+| `voided_at` | `TIMESTAMPTZ` | SÍ | `NULL` | CHECK `ck_quote_payment_links_voided_at` | Momento de la anulación; existe si y solo si `status = 'VOIDED'`. |
+| `last_polled_at` | `TIMESTAMPTZ` | SÍ | `NULL` | - | Última vez que la consulta periódica buscó pagos de este link; nulo si nunca se consultó. La consulta recorre primero los nulos y luego los de consulta más antigua, para que un ciclo sin tiempo para todos siga en el siguiente donde quedó. |
+| `created_at` | `TIMESTAMPTZ` | NO | `CURRENT_TIMESTAMP` | - | Fecha de creación del link. |
+
+*Restricciones de tabla:*
+* `ck_quote_payment_links_status`: `status IN ('ACTIVE', 'VOIDED')`.
+* `ck_quote_payment_links_voided_at`: `(status = 'VOIDED') = (voided_at IS NOT NULL)`.
+* Índice `ix_quote_payment_links_status_expires_at` (`status`, `expires_at`) para la consulta periódica.
+* La consulta periódica toma los links `ACTIVE` y `VOIDED` con `expires_at` + margen posterior a la hora actual cuya cotización está `PAYMENT_STARTED` o `EXPIRED`: Mercado Pago puede cobrar un link anulado antes de aplicar su vencimiento.

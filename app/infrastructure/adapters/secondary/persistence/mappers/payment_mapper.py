@@ -1,6 +1,7 @@
 """Conversión explícita entre ORM y agregado Payment; la entidad no importa SQLAlchemy."""
 
 from app.domain.entities.payment import (
+    ManualReviewReason,
     Payment,
     PaymentAuditStatus,
     PaymentConcept,
@@ -30,6 +31,11 @@ def payment_to_domain(row: PaymentModel) -> Payment:
         audited_by_user_id=row.audited_by_user_id,
         audited_at=row.audited_at,
         audit_notes=row.audit_notes,
+        mp_payment_id=row.mp_payment_id,
+        mp_date_approved=row.mp_date_approved,
+        manual_review_reason=(
+            ManualReviewReason(row.manual_review_reason) if row.manual_review_reason else None
+        ),
         created_at=row.created_at,
     )
 
@@ -53,5 +59,10 @@ def payment_to_model(entity: Payment) -> PaymentModel:
         audited_by_user_id=entity.audited_by_user_id,
         audited_at=entity.audited_at,
         audit_notes=entity.audit_notes,
+        mp_payment_id=entity.mp_payment_id,
+        mp_date_approved=entity.mp_date_approved,
+        manual_review_reason=(
+            entity.manual_review_reason.value if entity.manual_review_reason else None
+        ),
         created_at=entity.created_at,
     )

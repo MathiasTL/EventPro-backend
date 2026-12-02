@@ -10,6 +10,10 @@ import pytest
 
 from app.application.dtos.availability_dto import AvailabilityResult, AvailabilityStatus
 from app.application.dtos.payment_dto import VerifyPaymentInput
+from app.application.ports.output.quote_event_port import (
+    ANY_AVAILABILITY,
+    QuoteEventResult,
+)
 from app.application.use_cases.contract.ensure_quote_event import EnsureQuoteEvent
 from app.application.use_cases.payment.verify_payment import VerifyPaymentUseCase
 from app.domain.entities.payment import PaymentConcept
@@ -76,8 +80,10 @@ def build(store: FakeStore, status=AvailabilityStatus.AVAILABLE) -> EnsureQuoteE
 
 async def test_creates_event_and_converts_quote() -> None:
     store = FakeStore(quote())
-    event_id = await build(store).ensure_event(store.quote.id)
+    result = await build(store).ensure_event(store.quote.id)
+    event_id = result.event_id
     assert event_id is not None and store.added[0][0] == event_id
+    assert result.availability is AvailabilityStatus.AVAILABLE
     assert store.quote.status is QuoteStatus.CONVERTED and store.saved == 1
     assert store.added[0][1].duration_minutes == 90
 
@@ -85,14 +91,44 @@ async def test_creates_event_and_converts_quote() -> None:
 async def test_reuses_existing_event_without_adding_another() -> None:
     existing = uuid4()
     store = FakeStore(quote(), existing=(existing, "AWAITING_SIGNATURE"))
-    assert await build(store).ensure_event(store.quote.id) == existing
+    result = await build(store).ensure_event(store.quote.id)
+    assert result == QuoteEventResult(existing, None)
     assert store.added == [] and store.quote.status is QuoteStatus.CONVERTED
 
 
 async def test_conflict_creates_nothing() -> None:
     store = FakeStore(quote())
-    assert await build(store, AvailabilityStatus.CONFLICT).ensure_event(store.quote.id) is None
+    result = await build(store, AvailabilityStatus.CONFLICT).ensure_event(store.quote.id)
+    assert result == QuoteEventResult(None, AvailabilityStatus.CONFLICT)
     assert store.added == [] and store.quote.status is QuoteStatus.PAYMENT_STARTED
+
+
+async def test_overbooking_is_reported_and_creates_nothing_by_default() -> None:
+    store = FakeStore(quote())
+    use_case = build(store, AvailabilityStatus.REQUIRES_MANUAL_APPROVAL)
+    result = await use_case.ensure_event(store.quote.id)
+    assert result == QuoteEventResult(None, AvailabilityStatus.REQUIRES_MANUAL_APPROVAL)
+    assert store.added == []
+
+
+@pytest.mark.parametrize(
+    "status", [AvailabilityStatus.REQUIRES_MANUAL_APPROVAL, AvailabilityStatus.CONFLICT]
+)
+async def test_accepted_statuses_create_the_event_and_report_it(
+    status: AvailabilityStatus,
+) -> None:
+    store = FakeStore(quote())
+    result = await build(store, status).ensure_event(store.quote.id, accept=ANY_AVAILABILITY)
+    assert result.event_id is not None and result.availability is status
+    assert store.quote.status is QuoteStatus.CONVERTED
+
+
+async def test_skipping_the_check_reports_no_availability() -> None:
+    store = FakeStore(quote())
+    use_case = build(store, AvailabilityStatus.CONFLICT)
+    result = await use_case.ensure_event(store.quote.id, check_availability=False)
+    assert result.event_id is not None and result.availability is None
+    use_case._availability.check_availability.assert_not_awaited()  # type: ignore[attr-defined]
 
 
 async def test_quote_not_waiting_for_payment_is_rejected() -> None:

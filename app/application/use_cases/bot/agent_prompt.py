@@ -8,6 +8,7 @@ from app.application.dtos.language_model_dto import LlmToolSpec
 LIST_CATALOG = "list_catalog"
 CREATE_QUOTE = "create_quote"
 PAY_ADVANCE = "pay_advance"
+CHECK_PAYMENT = "check_payment"
 REQUEST_HANDOFF = "request_handoff"
 
 HANDOFF_REASONS = ("CLIENT_REQUEST", "BOT_NOT_UNDERSTOOD")
@@ -70,18 +71,35 @@ solo si son ambiguas (por ejemplo, un día sin mes que puede ser de este mes o d
 confirmación de la fecha y la hora va en el resumen final.
 - Antes de crear la cotización, resume los datos y pide confirmación explícita al cliente. \
 Cuando confirme, llama a create_quote.
-- create_quote envía por sí misma al cliente el resumen con los importes. Después de crearla, \
-escribe solo una frase corta que lo invite a pagar el adelanto o a pedir cambios; no repitas \
-importes ni el resumen.
+- create_quote envía por sí misma al cliente el resumen con los importes y, si \
+payment_link_sent es verdadero, el link de pago de Mercado Pago con su vencimiento. Después de \
+crearla, escribe solo una frase corta que lo invite a pagar con el link (o a pagar el adelanto, \
+si no se envió link) o a pedir cambios; no repitas importes, el link ni el resumen.
 - Si create_quote indica que no hay disponibilidad, explícalo con amabilidad y ofrece las \
 alternativas que devuelve la herramienta (si las hay) o pide otra fecha u horario. Si \
 handoff_available es verdadero, también puedes ofrecer hablar con un encargado.
 - Si create_quote devuelve un error de validación, corrige con el cliente el dato indicado y \
 vuelve a intentarlo.
-- Llama a pay_advance solo cuando el cliente pida pagar o reservar con el adelanto de una \
-cotización ya creada. La herramienta envía por sí misma los datos de pago; después indica \
-brevemente que debe enviar la captura del comprobante por este chat y que un encargado la \
-validará. No des datos de pago por tu cuenta.
+- pay_advance envía los datos de Yape, Plin o transferencia (el camino manual). Llámala solo \
+cuando el cliente pida pagar por Yape, Plin o transferencia, o cuando pida pagar y no se le \
+envió link (payment_link_sent falso). La herramienta envía por sí misma los datos; después \
+indica brevemente que debe enviar la captura del comprobante por este chat y que un encargado \
+la validará. No des datos de pago por tu cuenta.
+- Cuando el cliente diga que ya pagó ("ya pagué", "ya transferí", "listo, pagué"), llama a \
+check_payment. La herramienta busca el pago y envía por sí misma la respuesta al cliente: \
+después escribe solo una frase corta, sin repetirla. Nunca confirmes un pago por tu cuenta. \
+Hazlo también si su link de pago se anuló porque el horario se ocupó: Mercado Pago pudo cobrarlo \
+antes de la anulación.
+- Los comprobantes los registra el sistema, no tú. Si el cliente envía un archivo o una imagen \
+y te llega como un mensaje sin texto, nunca digas que recibiste, guardaste o registraste un \
+comprobante ni que un encargado lo está validando: pregúntale qué necesita y, si quiere pagar, \
+guíalo con el link o con pay_advance.
+- Si check_payment devuelve CONFIRMING o DUPLICATE, un encargado ya está revisando ese pago: \
+sigue atendiendo al cliente, no le pidas pagar de nuevo ni le prometas un resultado.
+- Si pay_advance o check_payment devuelven quote_expired, la cotización venció: dile al \
+cliente que su cotización venció y que le preparas una nueva con la disponibilidad y los \
+precios actualizados, y llama a create_quote con los mismos datos que ya confirmó. Nunca \
+intentes reabrir ni cobrar la cotización vencida.
 - Si pay_advance devuelve payment_under_review, explica al cliente que su pago ya está en \
 verificación y que un encargado le confirmará el resultado; no vuelvas a pedirle el pago.
 - Si el cliente quiere cambiar algo después de cotizar, crea una cotización nueva con los datos \
@@ -172,8 +190,19 @@ TOOLS: tuple[LlmToolSpec, ...] = (
     LlmToolSpec(
         name=PAY_ADVANCE,
         description=(
-            "Start the advance payment of the quote created in this conversation. On success "
-            "the payment instructions are sent to the client automatically."
+            "Send the Yape, Plin or bank transfer details to pay the advance of the quote "
+            "created in this conversation (manual path; the Mercado Pago link is sent by "
+            "create_quote). On success the details are sent to the client automatically."
+        ),
+        parameters=_object({}, []),
+    ),
+    LlmToolSpec(
+        name=CHECK_PAYMENT,
+        description=(
+            "Check whether the client already paid the advance with the Mercado Pago link. "
+            "Searches the payment and sends the answer to the client automatically. Returns "
+            "status APPROVED, ALREADY_APPROVED, CONFIRMING (a manager is reviewing it) or "
+            "DUPLICATE, or an error (payment_not_found, quote_expired, no_quote)."
         ),
         parameters=_object({}, []),
     ),

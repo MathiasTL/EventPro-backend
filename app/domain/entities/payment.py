@@ -24,6 +24,18 @@ class PaymentMethod(StrEnum):
     CASH = "CASH"
     # Comprobante recibido por WhatsApp: el encargado confirma el medio al verificarlo.
     UNSPECIFIED = "UNSPECIFIED"
+    # Link de Checkout Pro (spec 10): sin imagen; la prueba es el pago consultado en Mercado Pago.
+    MERCADO_PAGO = "MERCADO_PAGO"
+
+
+class ManualReviewReason(StrEnum):
+    """Por qué un adelanto necesita a un encargado (spec 10, secciones 4.1, 4.5 y 7)."""
+
+    OVERBOOKED = "OVERBOOKED"
+    CONFLICT = "CONFLICT"
+    MISMATCH = "MISMATCH"
+    LATE_APPROVAL = "LATE_APPROVAL"
+    DUPLICATE = "DUPLICATE"
 
 
 class PaymentValidationStatus(StrEnum):
@@ -47,7 +59,7 @@ class Payment:
     concept: PaymentConcept
     payment_method: PaymentMethod
     amount: Money
-    evidence_path: str
+    evidence_path: str | None
     validation_status: PaymentValidationStatus = PaymentValidationStatus.PENDING_VERIFICATION
     audit_status: PaymentAuditStatus | None = None
     event_id: UUID | None = None
@@ -59,18 +71,47 @@ class Payment:
     audited_by_user_id: UUID | None = None
     audited_at: datetime | None = None
     audit_notes: str | None = None
+    mp_payment_id: str | None = None
+    mp_date_approved: datetime | None = None
+    manual_review_reason: ManualReviewReason | None = None
     id: UUID = field(default_factory=uuid4)
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+
+    @classmethod
+    def from_mercado_pago(
+        cls,
+        *,
+        quote_id: UUID,
+        amount: Money,
+        mp_payment_id: str,
+        mp_date_approved: datetime,
+    ) -> "Payment":
+        """Adelanto pagado con el link: nace pendiente hasta que se valide contra la cotización."""
+
+        return cls(
+            quote_id=quote_id,
+            concept=PaymentConcept.ADVANCE,
+            payment_method=PaymentMethod.MERCADO_PAGO,
+            amount=amount,
+            evidence_path=None,
+            mp_payment_id=mp_payment_id,
+            mp_date_approved=mp_date_approved,
+        )
+
+    @property
+    def is_mercado_pago(self) -> bool:
+        return self.payment_method is PaymentMethod.MERCADO_PAGO
 
     def __post_init__(self) -> None:
         if not isinstance(self.amount, Money) or self.amount.amount <= Decimal("0"):
             raise ValidationError("amount debe ser un importe PEN mayor que cero")
         if self.amount.currency != "PEN":
             raise ValidationError("amount debe ser PEN")
-        if not isinstance(self.evidence_path, str) or not self.evidence_path.strip():
-            raise ValidationError("evidence_path debe ser una ruta no vacía")
         if not isinstance(self.quote_id, UUID):
             raise ValidationError("quote_id debe ser UUID")
+        self._check_method_fields()
+        if self.manual_review_reason is not None and self.concept is not PaymentConcept.ADVANCE:
+            raise ValidationError("Solo un adelanto lleva motivo de revisión manual")
         if self.concept is PaymentConcept.ADVANCE:
             if self.audit_status is not None:
                 raise ValidationError("ADVANCE no usa audit_status")
@@ -87,6 +128,8 @@ class Payment:
                     PaymentValidationStatus.REFUNDED,
                 )
                 and self.verified_by_user_id is None
+                # Mercado Pago: el sistema verifica el pago o se devuelve un duplicado sin usuario.
+                and not self.is_mercado_pago
             ):
                 raise ValidationError("El estado VERIFIED/REFUNDED exige verified_by_user_id")
         else:
@@ -114,6 +157,65 @@ class Payment:
         if self.audited_at is not None and self.audited_at.tzinfo is None:
             raise ValidationError("audited_at debe tener zona horaria")
 
+    def _check_method_fields(self) -> None:
+        """Mercado Pago no tiene imagen y sí id de pago; los demás medios, al revés."""
+
+        if self.is_mercado_pago:
+            if self.concept is not PaymentConcept.ADVANCE:
+                raise ValidationError("Mercado Pago solo cobra el adelanto")
+            if self.evidence_path is not None:
+                raise ValidationError("Un pago de Mercado Pago no lleva evidence_path")
+            if not isinstance(self.mp_payment_id, str) or not self.mp_payment_id.strip():
+                raise ValidationError("Un pago de Mercado Pago exige mp_payment_id")
+            if self.mp_date_approved is None or self.mp_date_approved.utcoffset() is None:
+                raise ValidationError("mp_date_approved debe incluir zona horaria")
+            return
+        if not isinstance(self.evidence_path, str) or not self.evidence_path.strip():
+            raise ValidationError("evidence_path debe ser una ruta no vacía")
+        if self.mp_payment_id is not None or self.mp_date_approved is not None:
+            raise ValidationError("Solo un pago de Mercado Pago lleva datos de Mercado Pago")
+
+    def verify_by_system(self, *, event_id: UUID, verified_at: datetime) -> None:
+        """El sistema confirma un pago de Mercado Pago con cupo: sin usuario (spec 10, 9.1)."""
+
+        if not self.is_mercado_pago:
+            raise InvalidPaymentStateError("Solo un pago de Mercado Pago se verifica sin usuario.")
+        if self.validation_status is not PaymentValidationStatus.PENDING_VERIFICATION:
+            raise InvalidPaymentStateError("El adelanto no está pendiente de verificación.")
+        if verified_at.tzinfo is None or verified_at.utcoffset() is None:
+            raise ValidationError("verified_at debe incluir zona horaria")
+        self.validation_status = PaymentValidationStatus.VERIFIED
+        self.verified_by_user_id = None
+        self.verified_at = verified_at.astimezone(UTC)
+        self.event_id = event_id
+        self.rejection_reason = None
+
+    def mark_duplicate(self, *, decided_by_user_id: UUID | None = None) -> None:
+        """Segundo adelanto de una cotización ya pagada: se devuelve (9.1).
+
+        No crea ni toca el evento; el encargado lo devuelve a mano y confirma con
+        :meth:`confirm_refund`. Un pago de Mercado Pago lo marca el sistema al procesarlo; un
+        comprobante manual lo marca el encargado que lo revisa (``decided_by_user_id``), desde
+        la verificación pendiente o la aprobación manual.
+        """
+
+        if self.concept is not PaymentConcept.ADVANCE:
+            raise InvalidPaymentStateError("Solo un adelanto se marca duplicado.")
+        allowed: tuple[PaymentValidationStatus, ...] = (
+            PaymentValidationStatus.PENDING_VERIFICATION,
+        )
+        if not self.is_mercado_pago:
+            if decided_by_user_id is None:
+                raise ValidationError("Un comprobante duplicado lo marca un encargado")
+            allowed += (PaymentValidationStatus.REQUIRES_MANUAL_APPROVAL,)
+        if self.validation_status not in allowed:
+            raise InvalidPaymentStateError("El adelanto no está pendiente de verificación.")
+        self.validation_status = PaymentValidationStatus.REFUND_PENDING
+        self.manual_review_reason = ManualReviewReason.DUPLICATE
+        if decided_by_user_id is not None:
+            # REFUNDED exige quién decidió en un pago manual (ver __post_init__).
+            self.verified_by_user_id = decided_by_user_id
+
     def verify(
         self, *, verified_by_user_id: UUID, event_id: UUID | None, verified_at: datetime
     ) -> None:
@@ -129,7 +231,9 @@ class Payment:
         self.event_id = event_id
         self.rejection_reason = None
 
-    def require_manual_approval(self) -> None:
+    def require_manual_approval(self, reason: ManualReviewReason | None = None) -> None:
+        """Deja el adelanto en manos de un encargado; ``reason`` explica por qué."""
+
         if self.concept is not PaymentConcept.ADVANCE or self.validation_status not in (
             PaymentValidationStatus.PENDING_VERIFICATION,
             PaymentValidationStatus.REQUIRES_MANUAL_APPROVAL,
@@ -137,7 +241,11 @@ class Payment:
             raise InvalidPaymentStateError(
                 "Solo un adelanto pendiente admite revisión de sobrecupo"
             )
+        if reason is ManualReviewReason.DUPLICATE:
+            raise ValidationError("Un duplicado se marca con mark_duplicate")
         self.validation_status = PaymentValidationStatus.REQUIRES_MANUAL_APPROVAL
+        if reason is not None:
+            self.manual_review_reason = reason
 
     def approve_overbooked(
         self, *, verified_by_user_id: UUID, event_id: UUID | None, approved_at: datetime

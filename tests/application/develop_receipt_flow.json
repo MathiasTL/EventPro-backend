@@ -1,0 +1,164 @@
+{
+  "valid_receipt[menu]": {
+    "sent": [
+      "¡Hola! 👋 Te saludamos de La Tremenda 🎉 Con gusto te ayudamos a cotizar tu evento.\n\n🎊 ¿Qué tipo de servicio te interesa?\n\n1. Shows\n2. DJ\n3. Decoración",
+      "🎁 Estos son nuestros paquetes de Decoración. ¿Cuál prefieres?\n\n1. Decoración Básica - S/ 400.00\n2. Decoración Premium - S/ 900.00",
+      "¿Qué temática prefieres?\n\n1. Selva\n2. Safari",
+      "¿Quieres agregar extras? Responde con los números separados por comas (por ejemplo 1,3) o con 0 para continuar sin extras.\n\n1. Fotografía - S/ 150.00\n2. Globos - S/ 80.00\n\n0. Continuar sin extras",
+      "¿Para qué fecha es tu evento? Escríbela con el formato DD/MM/AAAA (por ejemplo 15/11/2026).",
+      "¿A qué hora debe comenzar el servicio? Escríbela con el formato HH:MM (por ejemplo 16:30).",
+      "¿En qué distrito será el evento?\n\n1. Lima\n2. Callao",
+      "Escribe la dirección exacta del evento (calle, número y una referencia).",
+      "¿Cuál es tu nombre completo?",
+      "¿Tú proveerás la movilidad para trasladar al equipo?\n\n1. Yo proveo la movilidad\n2. Necesito que cotice la movilidad",
+      "¿Quieres dejar alguna observación para el equipo? Escríbela o responde \"no\".",
+      "Este es el resumen de tu cotización 📝:\n\n🎉 Paquete: Decoración Premium\n🎨 Temática: Selva\n➕ Extras: Fotografía, Globos\n📅 Fecha: 15/11/2026 a las 16:30\n📍 Lugar: Av. Larco 123, frente al parque, Lima\n\n💵 Servicios: S/ 1,000.00\n🚚 Movilidad: S/ 80.50\n💰 Total: S/ 1,080.50\n\n✅ Adelanto para reservar: S/ 100.00\n🗓️ Saldo de servicios, el día del evento: S/ 900.00\n🚚 Saldo de movilidad, el día del evento: S/ 80.50\n\n⏳ Esta cotización es válida hasta el 08/10/2026 10:00 (24 horas).\n⚠️ Importante: tu fecha solo queda reservada cuando validemos el pago del adelanto.\n\n¿Cómo deseas continuar? También puedes escribir \"asesor\" para hablar con un encargado.\n\n1. Pagar adelanto",
+      "✅ Para reservar tu fecha, paga el adelanto de S/ 100.00 hasta el 08/10/2026 10:00.\n\n📱 Yape: +51900111222 a nombre de EventPro SAC\n📱 Plin: +51900111222 a nombre de EventPro SAC\n🏦 Transferencia BCP: cuenta 194-1234567-0-12, CCI 00219400123456701234, a nombre de EventPro SAC\n\n🧾 Después de pagar, envía aquí la captura del comprobante. Un encargado lo validará y te confirmará la reserva.",
+      "🧾 Recibimos tu comprobante. Un encargado lo validará y te confirmará la reserva."
+    ],
+    "statuses": [
+      "HUMAN"
+    ],
+    "handoff_reason": "PAYMENT_RECEIPT",
+    "handoff_summary": "Cotización <id>: Decoración Premium, Selva, 15/11/2026, Lima. Comprobante de pago recibido",
+    "registered": 1,
+    "session_kept": false
+  },
+  "valid_receipt[agent]": {
+    "sent": [
+      "Este es el resumen de tu cotización 📝:\n\n🎉 Paquete: Decoración Premium\n🎨 Temática: Selva\n➕ Extras: Fotografía\n📅 Fecha: 15/11/2026 a las 16:30\n📍 Lugar: Av. Larco 123, frente al parque, Lima\n\n💵 Servicios: S/ 1,000.00\n🚚 Movilidad: S/ 80.50\n💰 Total: S/ 1,080.50\n\n✅ Adelanto para reservar: S/ 100.00\n🗓️ Saldo de servicios, el día del evento: S/ 900.00\n🚚 Saldo de movilidad, el día del evento: S/ 80.50\n\n⏳ Esta cotización es válida hasta el 08/10/2026 10:00 (24 horas).\n⚠️ Importante: tu fecha solo queda reservada cuando validemos el pago del adelanto.",
+      "Cotizado.",
+      "✅ Para reservar tu fecha, paga el adelanto de S/ 100.00 hasta el 08/10/2026 10:00.\n\n📱 Yape: +51900111222 a nombre de EventPro SAC\n📱 Plin: +51900111222 a nombre de EventPro SAC\n🏦 Transferencia BCP: cuenta 194-1234567-0-12, CCI 00219400123456701234, a nombre de EventPro SAC\n\n🧾 Después de pagar, envía aquí la captura del comprobante. Un encargado lo validará y te confirmará la reserva.",
+      "Envía tu comprobante.",
+      "🧾 Recibimos tu comprobante. Un encargado lo validará y te confirmará la reserva."
+    ],
+    "statuses": [
+      "HUMAN"
+    ],
+    "handoff_reason": "PAYMENT_RECEIPT",
+    "handoff_summary": "Cotización <id>: Decoración Premium, Selva, 15/11/2026, Lima. Comprobante de pago recibido",
+    "registered": 1,
+    "session_kept": false
+  },
+  "invalid_then_valid_receipt[menu]": {
+    "after_invalid": {
+      "sent": [
+        "¡Hola! 👋 Te saludamos de La Tremenda 🎉 Con gusto te ayudamos a cotizar tu evento.\n\n🎊 ¿Qué tipo de servicio te interesa?\n\n1. Shows\n2. DJ\n3. Decoración",
+        "🎁 Estos son nuestros paquetes de Decoración. ¿Cuál prefieres?\n\n1. Decoración Básica - S/ 400.00\n2. Decoración Premium - S/ 900.00",
+        "¿Qué temática prefieres?\n\n1. Selva\n2. Safari",
+        "¿Quieres agregar extras? Responde con los números separados por comas (por ejemplo 1,3) o con 0 para continuar sin extras.\n\n1. Fotografía - S/ 150.00\n2. Globos - S/ 80.00\n\n0. Continuar sin extras",
+        "¿Para qué fecha es tu evento? Escríbela con el formato DD/MM/AAAA (por ejemplo 15/11/2026).",
+        "¿A qué hora debe comenzar el servicio? Escríbela con el formato HH:MM (por ejemplo 16:30).",
+        "¿En qué distrito será el evento?\n\n1. Lima\n2. Callao",
+        "Escribe la dirección exacta del evento (calle, número y una referencia).",
+        "¿Cuál es tu nombre completo?",
+        "¿Tú proveerás la movilidad para trasladar al equipo?\n\n1. Yo proveo la movilidad\n2. Necesito que cotice la movilidad",
+        "¿Quieres dejar alguna observación para el equipo? Escríbela o responde \"no\".",
+        "Este es el resumen de tu cotización 📝:\n\n🎉 Paquete: Decoración Premium\n🎨 Temática: Selva\n➕ Extras: Fotografía, Globos\n📅 Fecha: 15/11/2026 a las 16:30\n📍 Lugar: Av. Larco 123, frente al parque, Lima\n\n💵 Servicios: S/ 1,000.00\n🚚 Movilidad: S/ 80.50\n💰 Total: S/ 1,080.50\n\n✅ Adelanto para reservar: S/ 100.00\n🗓️ Saldo de servicios, el día del evento: S/ 900.00\n🚚 Saldo de movilidad, el día del evento: S/ 80.50\n\n⏳ Esta cotización es válida hasta el 08/10/2026 10:00 (24 horas).\n⚠️ Importante: tu fecha solo queda reservada cuando validemos el pago del adelanto.\n\n¿Cómo deseas continuar? También puedes escribir \"asesor\" para hablar con un encargado.\n\n1. Pagar adelanto",
+        "✅ Para reservar tu fecha, paga el adelanto de S/ 100.00 hasta el 08/10/2026 10:00.\n\n📱 Yape: +51900111222 a nombre de EventPro SAC\n📱 Plin: +51900111222 a nombre de EventPro SAC\n🏦 Transferencia BCP: cuenta 194-1234567-0-12, CCI 00219400123456701234, a nombre de EventPro SAC\n\n🧾 Después de pagar, envía aquí la captura del comprobante. Un encargado lo validará y te confirmará la reserva.",
+        "No pudimos leer el archivo. Envía la captura del comprobante como imagen o PDF (máximo 5 MB)."
+      ],
+      "statuses": [],
+      "handoff_reason": null,
+      "handoff_summary": null,
+      "registered": 0,
+      "session_kept": true
+    },
+    "after_valid": {
+      "sent": [
+        "¡Hola! 👋 Te saludamos de La Tremenda 🎉 Con gusto te ayudamos a cotizar tu evento.\n\n🎊 ¿Qué tipo de servicio te interesa?\n\n1. Shows\n2. DJ\n3. Decoración",
+        "🎁 Estos son nuestros paquetes de Decoración. ¿Cuál prefieres?\n\n1. Decoración Básica - S/ 400.00\n2. Decoración Premium - S/ 900.00",
+        "¿Qué temática prefieres?\n\n1. Selva\n2. Safari",
+        "¿Quieres agregar extras? Responde con los números separados por comas (por ejemplo 1,3) o con 0 para continuar sin extras.\n\n1. Fotografía - S/ 150.00\n2. Globos - S/ 80.00\n\n0. Continuar sin extras",
+        "¿Para qué fecha es tu evento? Escríbela con el formato DD/MM/AAAA (por ejemplo 15/11/2026).",
+        "¿A qué hora debe comenzar el servicio? Escríbela con el formato HH:MM (por ejemplo 16:30).",
+        "¿En qué distrito será el evento?\n\n1. Lima\n2. Callao",
+        "Escribe la dirección exacta del evento (calle, número y una referencia).",
+        "¿Cuál es tu nombre completo?",
+        "¿Tú proveerás la movilidad para trasladar al equipo?\n\n1. Yo proveo la movilidad\n2. Necesito que cotice la movilidad",
+        "¿Quieres dejar alguna observación para el equipo? Escríbela o responde \"no\".",
+        "Este es el resumen de tu cotización 📝:\n\n🎉 Paquete: Decoración Premium\n🎨 Temática: Selva\n➕ Extras: Fotografía, Globos\n📅 Fecha: 15/11/2026 a las 16:30\n📍 Lugar: Av. Larco 123, frente al parque, Lima\n\n💵 Servicios: S/ 1,000.00\n🚚 Movilidad: S/ 80.50\n💰 Total: S/ 1,080.50\n\n✅ Adelanto para reservar: S/ 100.00\n🗓️ Saldo de servicios, el día del evento: S/ 900.00\n🚚 Saldo de movilidad, el día del evento: S/ 80.50\n\n⏳ Esta cotización es válida hasta el 08/10/2026 10:00 (24 horas).\n⚠️ Importante: tu fecha solo queda reservada cuando validemos el pago del adelanto.\n\n¿Cómo deseas continuar? También puedes escribir \"asesor\" para hablar con un encargado.\n\n1. Pagar adelanto",
+        "✅ Para reservar tu fecha, paga el adelanto de S/ 100.00 hasta el 08/10/2026 10:00.\n\n📱 Yape: +51900111222 a nombre de EventPro SAC\n📱 Plin: +51900111222 a nombre de EventPro SAC\n🏦 Transferencia BCP: cuenta 194-1234567-0-12, CCI 00219400123456701234, a nombre de EventPro SAC\n\n🧾 Después de pagar, envía aquí la captura del comprobante. Un encargado lo validará y te confirmará la reserva.",
+        "No pudimos leer el archivo. Envía la captura del comprobante como imagen o PDF (máximo 5 MB).",
+        "🧾 Recibimos tu comprobante. Un encargado lo validará y te confirmará la reserva."
+      ],
+      "statuses": [
+        "HUMAN"
+      ],
+      "handoff_reason": "PAYMENT_RECEIPT",
+      "handoff_summary": "Cotización <id>: Decoración Premium, Selva, 15/11/2026, Lima. Comprobante de pago recibido",
+      "registered": 1,
+      "session_kept": false
+    }
+  },
+  "invalid_then_valid_receipt[agent]": {
+    "after_invalid": {
+      "sent": [
+        "Este es el resumen de tu cotización 📝:\n\n🎉 Paquete: Decoración Premium\n🎨 Temática: Selva\n➕ Extras: Fotografía\n📅 Fecha: 15/11/2026 a las 16:30\n📍 Lugar: Av. Larco 123, frente al parque, Lima\n\n💵 Servicios: S/ 1,000.00\n🚚 Movilidad: S/ 80.50\n💰 Total: S/ 1,080.50\n\n✅ Adelanto para reservar: S/ 100.00\n🗓️ Saldo de servicios, el día del evento: S/ 900.00\n🚚 Saldo de movilidad, el día del evento: S/ 80.50\n\n⏳ Esta cotización es válida hasta el 08/10/2026 10:00 (24 horas).\n⚠️ Importante: tu fecha solo queda reservada cuando validemos el pago del adelanto.",
+        "Cotizado.",
+        "✅ Para reservar tu fecha, paga el adelanto de S/ 100.00 hasta el 08/10/2026 10:00.\n\n📱 Yape: +51900111222 a nombre de EventPro SAC\n📱 Plin: +51900111222 a nombre de EventPro SAC\n🏦 Transferencia BCP: cuenta 194-1234567-0-12, CCI 00219400123456701234, a nombre de EventPro SAC\n\n🧾 Después de pagar, envía aquí la captura del comprobante. Un encargado lo validará y te confirmará la reserva.",
+        "Envía tu comprobante.",
+        "No pudimos leer el archivo. Envía la captura del comprobante como imagen o PDF (máximo 5 MB)."
+      ],
+      "statuses": [],
+      "handoff_reason": null,
+      "handoff_summary": null,
+      "registered": 0,
+      "session_kept": true
+    },
+    "after_valid": {
+      "sent": [
+        "Este es el resumen de tu cotización 📝:\n\n🎉 Paquete: Decoración Premium\n🎨 Temática: Selva\n➕ Extras: Fotografía\n📅 Fecha: 15/11/2026 a las 16:30\n📍 Lugar: Av. Larco 123, frente al parque, Lima\n\n💵 Servicios: S/ 1,000.00\n🚚 Movilidad: S/ 80.50\n💰 Total: S/ 1,080.50\n\n✅ Adelanto para reservar: S/ 100.00\n🗓️ Saldo de servicios, el día del evento: S/ 900.00\n🚚 Saldo de movilidad, el día del evento: S/ 80.50\n\n⏳ Esta cotización es válida hasta el 08/10/2026 10:00 (24 horas).\n⚠️ Importante: tu fecha solo queda reservada cuando validemos el pago del adelanto.",
+        "Cotizado.",
+        "✅ Para reservar tu fecha, paga el adelanto de S/ 100.00 hasta el 08/10/2026 10:00.\n\n📱 Yape: +51900111222 a nombre de EventPro SAC\n📱 Plin: +51900111222 a nombre de EventPro SAC\n🏦 Transferencia BCP: cuenta 194-1234567-0-12, CCI 00219400123456701234, a nombre de EventPro SAC\n\n🧾 Después de pagar, envía aquí la captura del comprobante. Un encargado lo validará y te confirmará la reserva.",
+        "Envía tu comprobante.",
+        "No pudimos leer el archivo. Envía la captura del comprobante como imagen o PDF (máximo 5 MB).",
+        "🧾 Recibimos tu comprobante. Un encargado lo validará y te confirmará la reserva."
+      ],
+      "statuses": [
+        "HUMAN"
+      ],
+      "handoff_reason": "PAYMENT_RECEIPT",
+      "handoff_summary": "Cotización <id>: Decoración Premium, Selva, 15/11/2026, Lima. Comprobante de pago recibido",
+      "registered": 1,
+      "session_kept": false
+    }
+  },
+  "not_an_image[menu]": {
+    "sent": [
+      "¡Hola! 👋 Te saludamos de La Tremenda 🎉 Con gusto te ayudamos a cotizar tu evento.\n\n🎊 ¿Qué tipo de servicio te interesa?\n\n1. Shows\n2. DJ\n3. Decoración",
+      "🎁 Estos son nuestros paquetes de Decoración. ¿Cuál prefieres?\n\n1. Decoración Básica - S/ 400.00\n2. Decoración Premium - S/ 900.00",
+      "¿Qué temática prefieres?\n\n1. Selva\n2. Safari",
+      "¿Quieres agregar extras? Responde con los números separados por comas (por ejemplo 1,3) o con 0 para continuar sin extras.\n\n1. Fotografía - S/ 150.00\n2. Globos - S/ 80.00\n\n0. Continuar sin extras",
+      "¿Para qué fecha es tu evento? Escríbela con el formato DD/MM/AAAA (por ejemplo 15/11/2026).",
+      "¿A qué hora debe comenzar el servicio? Escríbela con el formato HH:MM (por ejemplo 16:30).",
+      "¿En qué distrito será el evento?\n\n1. Lima\n2. Callao",
+      "Escribe la dirección exacta del evento (calle, número y una referencia).",
+      "¿Cuál es tu nombre completo?",
+      "¿Tú proveerás la movilidad para trasladar al equipo?\n\n1. Yo proveo la movilidad\n2. Necesito que cotice la movilidad",
+      "¿Quieres dejar alguna observación para el equipo? Escríbela o responde \"no\".",
+      "Este es el resumen de tu cotización 📝:\n\n🎉 Paquete: Decoración Premium\n🎨 Temática: Selva\n➕ Extras: Fotografía, Globos\n📅 Fecha: 15/11/2026 a las 16:30\n📍 Lugar: Av. Larco 123, frente al parque, Lima\n\n💵 Servicios: S/ 1,000.00\n🚚 Movilidad: S/ 80.50\n💰 Total: S/ 1,080.50\n\n✅ Adelanto para reservar: S/ 100.00\n🗓️ Saldo de servicios, el día del evento: S/ 900.00\n🚚 Saldo de movilidad, el día del evento: S/ 80.50\n\n⏳ Esta cotización es válida hasta el 08/10/2026 10:00 (24 horas).\n⚠️ Importante: tu fecha solo queda reservada cuando validemos el pago del adelanto.\n\n¿Cómo deseas continuar? También puedes escribir \"asesor\" para hablar con un encargado.\n\n1. Pagar adelanto",
+      "✅ Para reservar tu fecha, paga el adelanto de S/ 100.00 hasta el 08/10/2026 10:00.\n\n📱 Yape: +51900111222 a nombre de EventPro SAC\n📱 Plin: +51900111222 a nombre de EventPro SAC\n🏦 Transferencia BCP: cuenta 194-1234567-0-12, CCI 00219400123456701234, a nombre de EventPro SAC\n\n🧾 Después de pagar, envía aquí la captura del comprobante. Un encargado lo validará y te confirmará la reserva.",
+      "No pudimos leer el archivo. Envía la captura del comprobante como imagen o PDF (máximo 5 MB)."
+    ],
+    "statuses": [],
+    "handoff_reason": null,
+    "handoff_summary": null,
+    "registered": 0,
+    "session_kept": true
+  },
+  "not_an_image[agent]": {
+    "sent": [
+      "Este es el resumen de tu cotización 📝:\n\n🎉 Paquete: Decoración Premium\n🎨 Temática: Selva\n➕ Extras: Fotografía\n📅 Fecha: 15/11/2026 a las 16:30\n📍 Lugar: Av. Larco 123, frente al parque, Lima\n\n💵 Servicios: S/ 1,000.00\n🚚 Movilidad: S/ 80.50\n💰 Total: S/ 1,080.50\n\n✅ Adelanto para reservar: S/ 100.00\n🗓️ Saldo de servicios, el día del evento: S/ 900.00\n🚚 Saldo de movilidad, el día del evento: S/ 80.50\n\n⏳ Esta cotización es válida hasta el 08/10/2026 10:00 (24 horas).\n⚠️ Importante: tu fecha solo queda reservada cuando validemos el pago del adelanto.",
+      "Cotizado.",
+      "✅ Para reservar tu fecha, paga el adelanto de S/ 100.00 hasta el 08/10/2026 10:00.\n\n📱 Yape: +51900111222 a nombre de EventPro SAC\n📱 Plin: +51900111222 a nombre de EventPro SAC\n🏦 Transferencia BCP: cuenta 194-1234567-0-12, CCI 00219400123456701234, a nombre de EventPro SAC\n\n🧾 Después de pagar, envía aquí la captura del comprobante. Un encargado lo validará y te confirmará la reserva.",
+      "Envía tu comprobante.",
+      "No pudimos leer el archivo. Envía la captura del comprobante como imagen o PDF (máximo 5 MB)."
+    ],
+    "statuses": [],
+    "handoff_reason": null,
+    "handoff_summary": null,
+    "registered": 0,
+    "session_kept": true
+  }
+}

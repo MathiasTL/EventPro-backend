@@ -22,6 +22,27 @@ from app.core.config import get_settings
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def _forget_cached_infrastructure() -> None:
+    """Olvida engine, sesiones, Redis y proveedores creados antes de ``infra``.
+
+    Una prueba anterior (por ejemplo, ``build_bot_transaction``) puede haber dejado en caché
+    conexiones al ``DATABASE_URL`` por defecto (``localhost:5432``); sin esto, la primera
+    prueba de integración las usaría en lugar de los contenedores. Se sueltan sin cerrarlas:
+    pertenecen al loop de otra prueba y este fixture es síncrono.
+    """
+
+    from app.infrastructure.adapters.secondary.persistence.database import (
+        get_engine,
+        get_sessionmaker,
+    )
+    from app.infrastructure.di.containers import clear_application_caches, get_redis_client
+
+    get_engine.cache_clear()
+    get_sessionmaker.cache_clear()
+    get_redis_client.cache_clear()
+    clear_application_caches()
+
+
 @pytest.fixture(scope="session")
 def infra() -> Iterator[None]:
     with (
@@ -38,6 +59,7 @@ def infra() -> Iterator[None]:
         os.environ["REDIS_DB"] = "0"
 
         get_settings.cache_clear()
+        _forget_cached_infrastructure()
         subprocess.run(
             [sys.executable, "-m", "alembic", "upgrade", "head"],
             cwd=ROOT,

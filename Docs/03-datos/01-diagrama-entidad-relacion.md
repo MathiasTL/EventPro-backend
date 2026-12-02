@@ -34,6 +34,7 @@ erDiagram
 
     QUOTES ||--o| EVENTS : generates
     QUOTES ||--o{ PAYMENTS : paid_by
+    QUOTES ||--o| QUOTE_PAYMENT_LINKS : payment_link
     EVENTS |o--o{ PAYMENTS : receives
     EVENTS ||--o{ CONTRACTS : formalizes
     EVENTS ||--o{ EVENT_EXTENSIONS : logs
@@ -195,6 +196,18 @@ erDiagram
         numeric(10_2) subtotal
     }
 
+    QUOTE_PAYMENT_LINKS {
+        uuid id PK "default gen_random_uuid()"
+        uuid quote_id FK, UK "FK (quotes.id), UNIQUE"
+        varchar(64) preference_id UK "UNIQUE"
+        text checkout_url
+        timestamptz expires_at "INDEX (status, expires_at)"
+        varchar(10) status "default 'ACTIVE'; CHECK in (ACTIVE, VOIDED)"
+        timestamptz voided_at "NULL"
+        timestamptz last_polled_at "NULL"
+        timestamptz created_at "default CURRENT_TIMESTAMP"
+    }
+
     EVENTS {
         uuid id PK "default gen_random_uuid()"
         varchar(30) event_code UK "UNIQUE"
@@ -243,9 +256,12 @@ erDiagram
         uuid quote_id FK "FK (quotes.id), INDEX"
         uuid event_id FK "NULL; FK (events.id), INDEX"
         varchar(20) concept "CHECK in (ADVANCE, BALANCE, EXTENSION)"
-        varchar(30) payment_method "CHECK in (YAPE, PLIN, BANK_TRANSFER, CASH, UNSPECIFIED)"
+        varchar(30) payment_method "CHECK in (YAPE, PLIN, BANK_TRANSFER, CASH, UNSPECIFIED, MERCADO_PAGO)"
         numeric(10_2) amount "CHECK (amount > 0)"
-        varchar(255) evidence_path
+        varchar(255) evidence_path "NULL"
+        varchar(32) mp_payment_id UK "NULL; UNIQUE"
+        timestamptz mp_date_approved "NULL"
+        varchar(20) manual_review_reason "NULL; CHECK in (OVERBOOKED, CONFLICT, MISMATCH, LATE_APPROVAL, DUPLICATE)"
         varchar(60) transaction_reference "NULL"
         varchar(30) validation_status "default 'PENDING_VERIFICATION'; CHECK in (PENDING_VERIFICATION, REQUIRES_MANUAL_APPROVAL, VERIFIED, REJECTED, REFUND_PENDING, REFUNDED)"
         text rejection_reason "NULL"
@@ -360,6 +376,10 @@ Restricciones compuestas, parciales o de varias columnas que no se pueden expres
   * `INDEX(inventory_item_id, starts_at, ends_at)` para calcular el stock disponible en una ventana. La verificación se ejecuta bajo el lock distribuido de ADR-06: `total_stock` menos la suma de `quantity` de reservas `ACTIVE` solapadas debe cubrir la cantidad solicitada.
 * **`quotes`**
   * Una cotización `MANUAL` (RF-23) sigue el mismo ciclo de vida; el evento y el contrato se crean cuando el adelanto es registrado y validado.
+* **`quote_payment_links`**
+  * `CHECK ((status = 'VOIDED') = (voided_at IS NOT NULL))`
+  * `INDEX(status, expires_at)` para la consulta periódica de pagos de Mercado Pago.
+  * La consulta periódica recorre primero los links con `last_polled_at` nulo y luego los de consulta más antigua, para que un ciclo sin tiempo para todos siga en el siguiente donde quedó (`0015_link_last_polled_at`).
 * **`contracts`**
   * `CREATE UNIQUE INDEX uq_contracts_event_active ON contracts (event_id) WHERE status <> 'VOIDED'`: un solo contrato vigente por evento; tras anular, se puede emitir uno nuevo.
   * `CHECK (status <> 'SIGNED' OR (signed_at IS NOT NULL AND sealed_pdf_storage_path IS NOT NULL AND sealed_pdf_sha256 IS NOT NULL))`
@@ -372,6 +392,10 @@ Restricciones compuestas, parciales o de varias columnas que no se pueden expres
   * `CHECK ((concept = 'ADVANCE') = (audit_status IS NULL))`: solo los cobros in situ se auditan.
   * `CHECK (concept = 'ADVANCE' OR (validation_status = 'VERIFIED' AND registered_by_user_id IS NOT NULL AND event_id IS NOT NULL))`: `BALANCE` y `EXTENSION` se registran como verificados, por un usuario identificado y sobre un evento existente.
   * `CHECK (audit_status IS DISTINCT FROM 'FLAGGED' OR audit_notes IS NOT NULL)`
+  * `CHECK ((payment_method = 'MERCADO_PAGO') = (evidence_path IS NULL))` y `CHECK ((payment_method = 'MERCADO_PAGO') = (mp_payment_id IS NOT NULL))`: un pago de Mercado Pago no tiene imagen y sí identificador.
+  * `CHECK (payment_method <> 'MERCADO_PAGO' OR (concept = 'ADVANCE' AND mp_date_approved IS NOT NULL))`
+  * `CHECK (manual_review_reason IS NULL OR concept = 'ADVANCE')`
+  * `CREATE UNIQUE INDEX uq_payments_verified_advance ON payments (quote_id) WHERE concept = 'ADVANCE' AND validation_status = 'VERIFIED'`: a lo sumo un adelanto verificado por cotización.
 * **`crew_assignments`**
   * `UNIQUE(event_id, crew_id)`: también cubre las búsquedas por `event_id`.
 * **`outbox_messages`**
@@ -393,5 +417,6 @@ Restricciones compuestas, parciales o de varias columnas que no se pueden expres
 * Los tipos se escriben como en el diccionario; las precisiones `NUMERIC(p,s)` se representan `numeric(p_s)` por limitación de la sintaxis de Mermaid.
 * El comentario de cada atributo indica `NULL` (si admite nulos), el valor por defecto y las restricciones. Los atributos sin la marca `NULL` son `NOT NULL`.
 * `payments.quote_id` es obligatorio y `payments.event_id` es opcional: el adelanto se registra antes de que exista el evento.
+* `quote_payment_links` guarda el link de pago de Mercado Pago del adelanto, a lo sumo uno por cotización (spec 10). Vive fuera de `quotes` porque tiene su propio ciclo de vida: un link vencido sigue `ACTIVE` y el vencimiento se lee de `expires_at`; `VOIDED` indica que se anuló porque otro pago ocupó el horario.
 * `conversation_links` no almacena mensajes: Chatwoot es la fuente de verdad de la conversación. `quote_id` apunta a la cotización vigente y `assigned_user_id` al encargado que tomó la conversación; ambos son opcionales. `last_client_message_at`, `event_done_at`, `event_done_by_user_id` y `lead_cycle_started_at` sostienen la ventana de 24 h y el estado comercial de la conversación (spec 09).
 * Un evento puede tener varios contratos a lo largo del tiempo, pero solo uno no anulado (`VOIDED`) simultáneamente (índice único parcial).

@@ -42,6 +42,18 @@ class SqlAlchemyConversationLinkRepository:
             raise RuntimeError("El vínculo no existe tras el upsert")
         return link
 
+    async def find_by_quote_id(self, quote_id: UUID) -> ConversationLink | None:
+        row = await self._session.scalar(
+            select(ConversationLinkModel)
+            .where(ConversationLinkModel.quote_id == quote_id)
+            .order_by(
+                ConversationLinkModel.updated_at.desc(), ConversationLinkModel.created_at.desc()
+            )
+            .limit(1)
+            .execution_options(populate_existing=True)
+        )
+        return conversation_link_to_domain(row) if row is not None else None
+
     async def get(self, conversation_id: int) -> ConversationLink | None:
         row = await self._session.scalar(
             select(ConversationLinkModel)

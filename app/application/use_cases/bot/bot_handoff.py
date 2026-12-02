@@ -49,6 +49,8 @@ _REASONS = {
     "no_catalog": HandoffReason.BOT_ERROR,
     "llm_after_action": HandoffReason.BOT_ERROR,
     "payment_receipt": HandoffReason.PAYMENT_RECEIPT,
+    # "Ya pagué" insistente sin pago (spec 10, US-27): mismo motivo, el detalle va en el resumen.
+    "payment_not_found": HandoffReason.PAYMENT_RECEIPT,
 }
 
 
@@ -105,10 +107,11 @@ def stored_session_summary(stored: dict[str, Any] | None) -> str | None:
     return agent_summary(agent) if agent is not None else None
 
 
-def receipt_summary(summary: str | None) -> str:
-    """Agrega al resumen de la derivación que el cliente envió su comprobante de pago."""
+def receipt_summary(summary: str | None, note: str | None = None) -> str:
+    """Agrega al resumen de la derivación el detalle del pago (por defecto, el comprobante)."""
 
-    return f"{summary}. {_RECEIPT_NOTE}" if summary else _RECEIPT_NOTE
+    detail = note or _RECEIPT_NOTE
+    return f"{summary}. {detail}" if summary else detail
 
 
 def _summary(quote_id: str | None, details: str) -> str | None:

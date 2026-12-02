@@ -40,6 +40,12 @@ class AgentSession:
     # Paquete, temática, fecha y distrito de la cotización: datos para el resumen de derivación.
     quote_details: str | None = None
     payment_started: bool = False
+    # Datos de Yape o transferencia ya enviados (el link de Mercado Pago no cuenta).
+    manual_instructions_sent: bool = False
+    # Veces seguidas que el cliente dijo "ya pagué" sin que se encontrara el pago.
+    payment_checks: int = 0
+    # ``APPROVED`` o ``IN_REVIEW`` (``bot_payments.PaymentState``) cuando ya se le avisó.
+    payment_state: str | None = None
     # Último mensaje ya procesado: un reintento del trabajo no responde dos veces.
     last_message_id: str | None = None
 
@@ -50,6 +56,9 @@ class AgentSession:
             "quote_id": self.quote_id,
             "quote_details": self.quote_details,
             "payment_started": self.payment_started,
+            "manual_instructions_sent": self.manual_instructions_sent,
+            "payment_checks": self.payment_checks,
+            "payment_state": self.payment_state,
             "last_message_id": self.last_message_id,
         }
 
@@ -65,6 +74,9 @@ class AgentSession:
                 quote_id=data.get("quote_id"),
                 quote_details=data.get("quote_details"),
                 payment_started=bool(data.get("payment_started", False)),
+                manual_instructions_sent=bool(data.get("manual_instructions_sent", False)),
+                payment_checks=int(data.get("payment_checks", 0)),
+                payment_state=data.get("payment_state"),
                 last_message_id=data.get("last_message_id"),
             )
         except (KeyError, TypeError, ValueError):

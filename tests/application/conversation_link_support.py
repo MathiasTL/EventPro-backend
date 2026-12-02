@@ -32,6 +32,12 @@ class InMemoryConversationLinkRepository:
         found = self.links.get(conversation_id)
         return deepcopy(found) if found is not None else None
 
+    async def find_by_quote_id(self, quote_id: UUID) -> ConversationLink | None:
+        found = [link for link in self.links.values() if link.quote_id == quote_id]
+        if not found:
+            return None
+        return deepcopy(max(found, key=lambda link: link.updated_at))
+
     async def get_many(self, conversation_ids: Collection[int]) -> Sequence[ConversationLink]:
         return [deepcopy(self.links[i]) for i in conversation_ids if i in self.links]
 

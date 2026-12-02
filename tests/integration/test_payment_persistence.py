@@ -77,6 +77,9 @@ def test_payments_upgrade_constraints_and_downgrade(database_url: str) -> None:
                     "audited_by_user_id",
                     "audited_at",
                     "audit_notes",
+                    "mp_payment_id",
+                    "mp_date_approved",
+                    "manual_review_reason",
                     "created_at",
                 }
                 foreign_keys = await connection.run_sync(

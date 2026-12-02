@@ -1,4 +1,5 @@
 from collections.abc import AsyncIterator
+from datetime import timedelta
 from functools import lru_cache, partial
 from typing import Annotated
 
@@ -60,9 +61,18 @@ from app.application.ports.output.gateway_event_queue_port import IGatewayEventQ
 from app.application.ports.output.inbox_lookup_port import IInboxLookupPort
 from app.application.ports.output.language_model_port import ILanguageModelPort
 from app.application.ports.output.manual_booking_port import IBookingDocuments, IManualBookingStore
+from app.application.ports.output.mercado_pago_unit_of_work_port import (
+    MercadoPagoTransaction,
+    MercadoPagoUnitOfWork,
+)
 from app.application.ports.output.messaging_port import IMessagingPort
 from app.application.ports.output.outbox_repository_port import IOutboxRepositoryPort
 from app.application.ports.output.payment_evidence_storage_port import IPaymentEvidenceStoragePort
+from app.application.ports.output.payment_gateway_port import IPaymentGatewayPort
+from app.application.ports.output.payment_notification_queue_port import (
+    IPaymentNotificationQueuePort,
+)
+from app.application.ports.output.payment_notifier_port import IPaymentNotifierPort
 from app.application.ports.output.payment_repository_port import IPaymentRepositoryPort
 from app.application.ports.output.pre_show_payment_verification_port import (
     IPreShowPaymentVerificationPort,
@@ -74,6 +84,7 @@ from app.application.ports.output.repository_health_port import IRepositoryHealt
 from app.application.ports.output.route_estimator_port import IRouteEstimatorPort
 from app.application.ports.output.user_repository_port import IUserRepositoryPort
 from app.application.services.audit_service import AuditService
+from app.application.services.payment_attention_notifier import PaymentAttentionNotifier
 from app.application.use_cases.audit.list_audit_logs import ListAuditLogsUseCase
 from app.application.use_cases.auth.login import LoginUseCase
 from app.application.use_cases.auth.logout import LogoutUseCase
@@ -81,6 +92,7 @@ from app.application.use_cases.auth.refresh import RefreshUseCase
 from app.application.use_cases.bot.agent_engine import ConversationAgent
 from app.application.use_cases.bot.bot_handoff import BotHandoffRecorder
 from app.application.use_cases.bot.handle_incoming_message import HandleIncomingMessage
+from app.application.use_cases.bot.payment_notifications import BotPaymentNotifier
 from app.application.use_cases.bot.payment_receipt import PaymentReceiptHandler
 from app.application.use_cases.catalog.manage_catalog import ManageCatalogUseCase
 from app.application.use_cases.clients.find_clients import FindClientsUseCase
@@ -132,15 +144,30 @@ from app.application.use_cases.payment.approve_overbooked_payment import (
     ApproveOverbookedPaymentUseCase,
 )
 from app.application.use_cases.payment.audit_payment import AuditPaymentUseCase
+from app.application.use_cases.payment.check_mercado_pago_payment import CheckMercadoPagoPayment
+from app.application.use_cases.payment.create_payment_link import CreatePaymentLink
 from app.application.use_cases.payment.get_payment import GetPaymentUseCase
 from app.application.use_cases.payment.get_payment_evidence import GetPaymentEvidenceUseCase
 from app.application.use_cases.payment.list_payments import ListPaymentsUseCase
+from app.application.use_cases.payment.poll_mercado_pago_payments import (
+    PollMercadoPagoPayments,
+)
+from app.application.use_cases.payment.process_mercado_pago_payment import (
+    ProcessMercadoPagoPayment,
+)
+from app.application.use_cases.payment.quote_client_messages import QuoteClientMessages
+from app.application.use_cases.payment.receive_mercado_pago_notification import (
+    ReceiveMercadoPagoNotification,
+)
 from app.application.use_cases.payment.refund_payment import RefundPaymentUseCase
 from app.application.use_cases.payment.register_advance_payment import RegisterAdvancePaymentUseCase
 from app.application.use_cases.payment.register_payment_receipt import (
     RegisterPaymentReceiptUseCase,
 )
 from app.application.use_cases.payment.verify_payment import VerifyPaymentUseCase
+from app.application.use_cases.payment.void_conflicting_payment_links import (
+    VoidConflictingPaymentLinks,
+)
 from app.application.use_cases.quote.cancel_quote import CancelQuoteUseCase
 from app.application.use_cases.quote.confirm_manual_booking import ConfirmManualBookingUseCase
 from app.application.use_cases.quote.create_quote import CreateQuoteUseCase
@@ -157,6 +184,7 @@ from app.application.use_cases.users.get_user import GetUserUseCase
 from app.application.use_cases.users.list_users import ListUsersUseCase
 from app.application.use_cases.users.update_user import UpdateUserUseCase
 from app.core.config import get_settings
+from app.core.logging import get_logger
 from app.domain.services.concurrency_evaluator import ConcurrencyEvaluator
 from app.domain.services.financial_engine import FinancialEngine
 from app.domain.services.inventory_availability import InventoryAvailabilityService
@@ -170,6 +198,8 @@ from app.infrastructure.adapters.secondary.cache.redis_conversation_session_adap
     RedisConversationSessionAdapter,
 )
 from app.infrastructure.adapters.secondary.cache.redis_event_dedup_adapter import (
+    MERCADO_PAGO_KEY_PREFIX,
+    PAYMENT_ATTENTION_PREFIX,
     RedisEventDedupAdapter,
 )
 from app.infrastructure.adapters.secondary.cache.redis_lock_adapter import RedisLockAdapter
@@ -198,6 +228,13 @@ from app.infrastructure.adapters.secondary.external_services.fake_messaging_adap
 )
 from app.infrastructure.adapters.secondary.external_services.fake_route_estimator_adapter import (
     FakeRouteEstimatorAdapter,
+)
+from app.infrastructure.adapters.secondary.external_services.mercado_pago.mercado_pago_adapter import (  # noqa: E501
+    MercadoPagoPaymentGatewayAdapter,
+)
+from app.infrastructure.adapters.secondary.external_services.mercado_pago.mercado_pago_client import (  # noqa: E501
+    MercadoPagoClient,
+    build_mercado_pago_http_client,
 )
 from app.infrastructure.adapters.secondary.external_services.openai.openai_language_model_adapter import (  # noqa: E501
     OpenAILanguageModelAdapter,
@@ -251,9 +288,15 @@ from app.infrastructure.adapters.secondary.persistence.repositories.sqlalchemy_d
 from app.infrastructure.adapters.secondary.persistence.repositories.sqlalchemy_financial_repository import (  # noqa: E501
     SqlAlchemyFinancialRepository,
 )
+from app.infrastructure.adapters.secondary.persistence.repositories.sqlalchemy_payment_link_repository import (  # noqa: E501
+    SqlAlchemyPaymentLinkRepository,
+)
 from app.infrastructure.adapters.secondary.persistence.repositories.sqlalchemy_schedule_read_adapters import (  # noqa: E501
     SqlAlchemyCrewScheduleReadAdapter,
     SqlAlchemyQuoteScheduleReadAdapter,
+)
+from app.infrastructure.adapters.secondary.persistence.session_bound_mercado_pago_unit_of_work import (  # noqa: E501
+    SessionBoundMercadoPagoUnitOfWork,
 )
 from app.infrastructure.adapters.secondary.persistence.sqlalchemy_bot_unit_of_work import (
     SqlAlchemyBotUnitOfWork,
@@ -267,11 +310,17 @@ from app.infrastructure.adapters.secondary.persistence.sqlalchemy_health_adapter
 from app.infrastructure.adapters.secondary.persistence.sqlalchemy_inbox_event_unit_of_work import (
     SqlAlchemyInboxEventUnitOfWork,
 )
+from app.infrastructure.adapters.secondary.persistence.sqlalchemy_mercado_pago_unit_of_work import (  # noqa: E501
+    SqlAlchemyMercadoPagoUnitOfWork,
+)
 from app.infrastructure.adapters.secondary.persistence.user_repository import (
     SQLAlchemyUserRepository,
 )
 from app.infrastructure.adapters.secondary.queue.arq_gateway_event_queue import (
     ArqGatewayEventQueue,
+)
+from app.infrastructure.adapters.secondary.queue.arq_payment_notification_queue import (
+    ArqPaymentNotificationQueue,
 )
 from app.infrastructure.adapters.secondary.signature.pades_signature_adapter import (
     PadesSignatureAdapter,
@@ -477,6 +526,180 @@ def _chatwoot_client() -> ChatwootClient | None:
 
 
 @lru_cache
+def get_mercado_pago_http_client() -> httpx.AsyncClient:
+    """Cliente HTTP compartido de Mercado Pago; lo cierra ``shutdown_infrastructure``."""
+
+    settings = get_settings()
+    return build_mercado_pago_http_client(
+        base_url=settings.mercadopago_api_base_url,
+        timeout_seconds=settings.mercadopago_timeout_seconds,
+        connect_timeout_seconds=settings.mercadopago_connect_timeout_seconds,
+    )
+
+
+@lru_cache
+def get_payment_gateway_port() -> IPaymentGatewayPort | None:
+    """Mercado Pago si está activo y hay token; si no, ``None`` y los casos de uso no crean links.
+
+    La advertencia se registra una vez por proceso (el proveedor está en caché).
+    """
+
+    settings = get_settings()
+    if not settings.mercadopago_configured:
+        get_logger("mercado_pago").warning(
+            "mercado_pago_disabled",
+            reason="feature_off" if not settings.mercadopago_enabled else "missing_access_token",
+        )
+        return None
+    client = MercadoPagoClient(
+        get_mercado_pago_http_client(),
+        access_token=settings.mercadopago_access_token.get_secret_value(),
+        total_timeout_seconds=settings.mercadopago_timeout_seconds,
+    )
+    return MercadoPagoPaymentGatewayAdapter(
+        client,
+        notification_url=settings.mercadopago_notification_url,
+        back_url=settings.mercadopago_back_url,
+    )
+
+
+def build_mercado_pago_transaction(session: AsyncSession) -> MercadoPagoTransaction:
+    """Repositorios del cobro con Mercado Pago sobre una misma sesión (spec 10)."""
+
+    store = SqlAlchemyQuoteEventStore(session)
+    catalog = get_catalog_read_port(session)
+    availability = _availability_adapter(session)
+    return MercadoPagoTransaction(
+        payments=sqlalchemy_payment_repository.SqlAlchemyPaymentRepository(
+            session, commit_on_save=False
+        ),
+        payment_links=SqlAlchemyPaymentLinkRepository(session),
+        quotes=sqlalchemy_quote_repository.SqlAlchemyQuoteRepository(session),
+        quote_store=store,
+        quote_events=EnsureQuoteEvent(store, catalog, availability),
+        contracts=get_contract_use_case(session),
+        audit=AuditService(SQLAlchemyAuditLogAdapter(get_sessionmaker(), session=session)),
+        availability=availability,
+        catalog=catalog,
+        # La respuesta al cliente se encola con el pago, en la misma transacción (4.9).
+        client_messages=_quote_client_messages(session),
+    )
+
+
+def _quote_client_messages(session: AsyncSession) -> QuoteClientMessages:
+    """Mensajes al cliente de una cotización en el outbox, con la sesión del llamador."""
+
+    return QuoteClientMessages(
+        sqlalchemy_conversation_link_repository.SqlAlchemyConversationLinkRepository(session),
+        sqlalchemy_client_repository.SqlAlchemyClientRepository(session),
+        EnqueueMessage(
+            sqlalchemy_outbox_repository.SqlAlchemyOutboxRepository(session),
+            get_clock_port(),
+            max_attempts=get_settings().outbox_max_attempts,
+        ),
+    )
+
+
+@lru_cache
+def get_mercado_pago_unit_of_work() -> MercadoPagoUnitOfWork:
+    return SqlAlchemyMercadoPagoUnitOfWork(get_sessionmaker(), build_mercado_pago_transaction)
+
+
+@lru_cache
+def get_create_payment_link_use_case() -> CreatePaymentLink:
+    return CreatePaymentLink(
+        get_payment_gateway_port(),
+        get_mercado_pago_unit_of_work(),
+        get_clock_port(),
+        min_validity=timedelta(minutes=get_settings().mercadopago_min_link_minutes),
+    )
+
+
+@lru_cache
+def get_void_conflicting_payment_links_use_case() -> VoidConflictingPaymentLinks:
+    return VoidConflictingPaymentLinks(
+        get_mercado_pago_unit_of_work(), get_payment_gateway_port(), get_clock_port()
+    )
+
+
+@lru_cache
+def get_process_mercado_pago_payment_use_case() -> ProcessMercadoPagoPayment:
+    return ProcessMercadoPagoPayment(
+        get_payment_gateway_port(),
+        get_mercado_pago_unit_of_work(),
+        get_clock_port(),
+        get_void_conflicting_payment_links_use_case(),
+        attention=get_payment_attention_notifier(),
+    )
+
+
+@lru_cache
+def get_payment_attention_notifier() -> PaymentAttentionNotifier:
+    """Aviso ``payment.attention_required`` al panel por el canal SSE de la bandeja (4.5)."""
+
+    return PaymentAttentionNotifier(
+        get_conversation_event_publisher(),
+        links=SqlAlchemyConversationLinkUnitOfWork(get_sessionmaker()),
+        dedup=RedisEventDedupAdapter(get_redis_client(), key_prefix=PAYMENT_ATTENTION_PREFIX),
+    )
+
+
+@lru_cache
+def get_check_mercado_pago_payment_use_case() -> CheckMercadoPagoPayment:
+    return CheckMercadoPagoPayment(
+        get_payment_gateway_port(),
+        get_process_mercado_pago_payment_use_case(),
+        get_mercado_pago_unit_of_work(),
+        get_clock_port(),
+        notifier=get_payment_notifier(),
+    )
+
+
+@lru_cache
+def get_payment_notifier() -> IPaymentNotifierPort:
+    """Sesión del bot y links anulados cuando un pago llega por el webhook o el cron."""
+
+    return BotPaymentNotifier(
+        unit_of_work=get_bot_unit_of_work(),
+        sessions=get_conversation_session_port(),
+        lock=get_bot_lock(),
+        messaging=get_messaging_port(),
+        handoffs=get_bot_handoff_recorder(),
+        payment_handoff=get_settings().payment_attention_handoff,
+    )
+
+
+@lru_cache
+def get_poll_lock() -> ICacheLockPort:
+    """Cerrojo de Redis para que dos workers no consulten Mercado Pago a la vez."""
+
+    return RedisLockAdapter(get_redis_client())
+
+
+@lru_cache
+def get_poll_mercado_pago_payments_use_case() -> PollMercadoPagoPayments:
+    return PollMercadoPagoPayments(
+        get_payment_gateway_port(),
+        get_mercado_pago_unit_of_work(),
+        get_process_mercado_pago_payment_use_case(),
+        get_clock_port(),
+        grace=timedelta(minutes=get_settings().mercadopago_expiry_grace_minutes),
+        notifier=get_payment_notifier(),
+    )
+
+
+def build_bot_payment_link(session: AsyncSession) -> CreatePaymentLink:
+    """Link de pago en la transacción del turno del bot, con un SAVEPOINT por bloque (spec 10)."""
+
+    return CreatePaymentLink(
+        get_payment_gateway_port(),
+        SessionBoundMercadoPagoUnitOfWork(session, build_mercado_pago_transaction),
+        get_clock_port(),
+        min_validity=timedelta(minutes=get_settings().mercadopago_min_link_minutes),
+    )
+
+
+@lru_cache
 def get_gateway_event_port() -> IGatewayEventPort:
     return ChatwootEventGateway(_chatwoot_client())
 
@@ -666,6 +889,23 @@ def get_receive_gateway_event_use_case() -> ReceiveGatewayEvent:
 
 
 @lru_cache
+def get_mercado_pago_dedup_port() -> IEventDedupPort:
+    return RedisEventDedupAdapter(get_redis_client(), key_prefix=MERCADO_PAGO_KEY_PREFIX)
+
+
+@lru_cache
+def get_payment_notification_queue_port() -> IPaymentNotificationQueuePort:
+    return ArqPaymentNotificationQueue(get_arq_pool())
+
+
+@lru_cache
+def get_receive_mercado_pago_notification_use_case() -> ReceiveMercadoPagoNotification:
+    return ReceiveMercadoPagoNotification(
+        get_mercado_pago_dedup_port(), get_payment_notification_queue_port()
+    )
+
+
+@lru_cache
 def get_document_source_port() -> IDocumentSourcePort:
     return StorageDocumentSource(get_sessionmaker())
 
@@ -836,6 +1076,10 @@ def get_get_payment_evidence_use_case(
 def get_availability_port(
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> IAvailabilityPort:
+    return _availability_adapter(session)
+
+
+def _availability_adapter(session: AsyncSession) -> IAvailabilityPort:
     settings = get_settings()
     return AvailabilityAdapter(
         repository=SqlAlchemyAvailabilityRepository(session),
@@ -864,6 +1108,11 @@ def get_verify_payment_use_case(
             get_catalog_read_port(session),
             availability,
         ),
+        # §4.3.6: el aviso del rechazo va al outbox en la misma transacción.
+        client_messages=_quote_client_messages(session),
+        payment_links=SqlAlchemyPaymentLinkRepository(session),
+        notifier=get_payment_notifier(),
+        clock=get_clock_port(),
     )
 
 
@@ -960,6 +1209,18 @@ def clear_application_caches() -> None:
     get_dispatch_due_messages_use_case.cache_clear()
     get_chatwoot_http_client.cache_clear()
     _chatwoot_client.cache_clear()
+    get_mercado_pago_http_client.cache_clear()
+    get_payment_gateway_port.cache_clear()
+    get_mercado_pago_unit_of_work.cache_clear()
+    get_create_payment_link_use_case.cache_clear()
+    get_void_conflicting_payment_links_use_case.cache_clear()
+    get_process_mercado_pago_payment_use_case.cache_clear()
+    get_check_mercado_pago_payment_use_case.cache_clear()
+    get_payment_notifier.cache_clear()
+    get_payment_attention_notifier.cache_clear()
+    get_poll_lock.cache_clear()
+    get_poll_mercado_pago_payments_use_case.cache_clear()
+    get_bot_handoff_recorder.cache_clear()
     get_gateway_event_port.cache_clear()
     get_process_gateway_event_use_case.cache_clear()
     get_inbox_lookup.cache_clear()
@@ -975,6 +1236,9 @@ def clear_application_caches() -> None:
     get_event_dedup_port.cache_clear()
     get_gateway_event_queue_port.cache_clear()
     get_receive_gateway_event_use_case.cache_clear()
+    get_mercado_pago_dedup_port.cache_clear()
+    get_payment_notification_queue_port.cache_clear()
+    get_receive_mercado_pago_notification_use_case.cache_clear()
 
 
 async def shutdown_infrastructure() -> None:
@@ -989,6 +1253,8 @@ async def shutdown_infrastructure() -> None:
     get_cache_port.cache_clear()
     if get_chatwoot_http_client.cache_info().currsize:
         await get_chatwoot_http_client().aclose()
+    if get_mercado_pago_http_client.cache_info().currsize:
+        await get_mercado_pago_http_client().aclose()
     if get_arq_pool.cache_info().currsize:
         await get_arq_pool().aclose()
     clear_application_caches()
@@ -1185,7 +1451,11 @@ def get_list_quotes_use_case(
 
 
 def get_expire_due_quotes_use_case(session: AsyncSession) -> IExpireDueQuotesPort:
-    return ExpireDueQuotesUseCase(get_quote_repository(session), get_clock_port())
+    return ExpireDueQuotesUseCase(
+        get_quote_repository(session),
+        get_clock_port(),
+        link_grace=timedelta(minutes=get_settings().mercadopago_expiry_grace_minutes),
+    )
 
 
 # --- E1 contrato: cotizacion (Christian) ---
@@ -1280,6 +1550,12 @@ def build_bot_transaction(session: AsyncSession) -> BotTransaction:
         conversation_links=sqlalchemy_conversation_link_repository.SqlAlchemyConversationLinkRepository(
             session
         ),
+        create_payment_link=build_bot_payment_link(session),
+        check_payment=get_check_mercado_pago_payment_use_case(),
+        clients=sqlalchemy_client_repository.SqlAlchemyClientRepository(session),
+        payments=sqlalchemy_payment_repository.SqlAlchemyPaymentRepository(
+            session, commit_on_save=False
+        ),
     )
 
 
@@ -1312,6 +1588,8 @@ def get_conversation_agent() -> ConversationAgent | None:
         unit_of_work=get_bot_unit_of_work(),
         model=get_language_model_port(),
         clock=get_clock_port(),
+        attention=get_payment_attention_notifier(),
+        payment_handoff=get_settings().payment_attention_handoff,
     )
 
 
@@ -1329,11 +1607,18 @@ def get_handle_incoming_message_use_case() -> HandleIncomingMessage:
             messaging=get_messaging_port(),
             storage=get_evidence_storage(),
         ),
-        handoffs=BotHandoffRecorder(
-            links=SqlAlchemyConversationLinkUnitOfWork(get_sessionmaker()),
-            lookup=get_inbox_lookup(),
-            messaging=get_messaging_port(),
-            publisher=get_conversation_event_publisher(),
-            clock=get_clock_port(),
-        ),
+        handoffs=get_bot_handoff_recorder(),
+        attention=get_payment_attention_notifier(),
+        payment_handoff=get_settings().payment_attention_handoff,
+    )
+
+
+@lru_cache
+def get_bot_handoff_recorder() -> BotHandoffRecorder:
+    return BotHandoffRecorder(
+        links=SqlAlchemyConversationLinkUnitOfWork(get_sessionmaker()),
+        lookup=get_inbox_lookup(),
+        messaging=get_messaging_port(),
+        publisher=get_conversation_event_publisher(),
+        clock=get_clock_port(),
     )

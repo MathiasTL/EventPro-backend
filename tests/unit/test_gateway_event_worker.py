@@ -82,19 +82,23 @@ def _ctx(use_case: _RecordingUseCase, job_try: int | None = 1) -> dict[str, Any]
 
 
 def test_the_job_is_registered_with_bounded_tries_and_no_kept_result(worker: ModuleType) -> None:
-    (job,) = worker.WorkerSettings.functions
+    (job,) = [
+        job for job in worker.WorkerSettings.functions if job.name == PROCESS_GATEWAY_EVENT_JOB
+    ]
 
     assert job.name == PROCESS_GATEWAY_EVENT_JOB == "process_gateway_event"
     assert job.coroutine is worker.process_gateway_event
     assert job.max_tries == worker.GATEWAY_EVENT_MAX_TRIES == 5
     assert job.keep_result_s == 0
-    assert job.timeout_s == 30
+    # Cubre un turno del agente con llamadas a Mercado Pago (spec 10, fase 6).
+    assert job.timeout_s == 60
 
 
 def test_the_dispatch_cron_keeps_working_next_to_the_new_job(worker: ModuleType) -> None:
     assert {cron.name for cron in worker.WorkerSettings.cron_jobs} == {
         "dispatch_outbox",
         "expire_due_quotes",
+        "poll_mercado_pago_payments",
     }
 
 

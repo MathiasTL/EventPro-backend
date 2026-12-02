@@ -28,7 +28,10 @@ from app.application.use_cases.payment.approve_overbooked_payment import (
 )
 from app.application.use_cases.quote.override_mobility import OverrideQuoteMobilityUseCase
 from app.domain.exceptions.event_exceptions import InvalidEventStateError
-from app.domain.exceptions.payment_exceptions import InvalidPaymentStateError
+from app.domain.exceptions.payment_exceptions import (
+    InvalidPaymentStateError,
+    SlotStillInConflictError,
+)
 from app.domain.exceptions.quote_exceptions import InvalidQuoteStateError
 from app.domain.exceptions.resource_exceptions import (
     ResourceInUseError,
@@ -76,15 +79,14 @@ async def decide_overbooked_payment(
                 decided_by_user_id=context.user_id,
                 notes=payload.notes,
                 event_id=payload.event_id,
+                resolution_note=payload.resolution_note,
             )
         )
     except ResourceNotFoundError as exc:
         raise ProblemError(404, "resource-not-found", "No encontrado", str(exc)) from exc
     except ValidationError as exc:
         raise ProblemError(422, "validation-error", "Error de validación", str(exc)) from exc
-    except InvalidPaymentStateError as exc:
-        raise ProblemError(409, exc.code, "Conflicto", str(exc)) from exc
-    except ResourceInUseError as exc:
+    except (InvalidPaymentStateError, SlotStillInConflictError, ResourceInUseError) as exc:
         raise ProblemError(409, exc.code, "Conflicto", str(exc)) from exc
     return OverbookedDecisionResponse.model_validate(result)
 

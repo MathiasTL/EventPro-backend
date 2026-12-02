@@ -17,6 +17,14 @@ class OverbookedDecisionRequest(BaseModel):
     action: OverbookedDecision
     notes: str | None = None
     event_id: UUID | None = None
+    resolution_note: str | None = Field(
+        default=None,
+        max_length=1000,
+        description=(
+            "Solución acordada con el cliente. Obligatoria para aprobar un adelanto cuyo horario "
+            "sigue en conflicto; queda en la auditoría."
+        ),
+    )
 
 
 class OverbookedDecisionResponse(BaseModel):

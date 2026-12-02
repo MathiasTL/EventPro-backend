@@ -26,7 +26,14 @@ class BotStep(StrEnum):
     OBSERVATIONS = "OBSERVATIONS"
     CONFIRM = "CONFIRM"
     ALTERNATIVES = "ALTERNATIVES"
+    # Datos de Yape o transferencia enviados: se espera la captura (camino manual).
     PAID = "PAID"
+    # Link de Mercado Pago enviado (spec 10): "ya pagué", Yape o la captura.
+    AWAITING_PAYMENT = "AWAITING_PAYMENT"
+    # Pago aprobado: el contrato está en camino.
+    PAYMENT_APPROVED = "PAYMENT_APPROVED"
+    # Pago o comprobante en revisión: un encargado lo valida y el bot sigue atendiendo.
+    PAYMENT_IN_REVIEW = "PAYMENT_IN_REVIEW"
 
 
 @dataclass
@@ -56,6 +63,16 @@ class BotSession:
     provides_mobility: bool = False
     observations: str | None = None
     quote_id: str | None = None
+    # Vencimiento de la cotización (ISO con zona): pasado este instante se prepara una nueva.
+    quote_expires_at: str | None = None
+    # Link de pago de Mercado Pago y su vencimiento (ISO con zona), si se envió.
+    payment_link_url: str | None = None
+    payment_link_expires_at: str | None = None
+    # Veces seguidas que el cliente dijo "ya pagué" sin que se encontrara el pago.
+    payment_checks: int = 0
+    # El link de ``quote_id`` se anuló por conflicto (4.4): "ya pagué" aún consulta el pago,
+    # porque Mercado Pago pudo cobrar antes de aplicarse el vencimiento.
+    link_voided: bool = False
     # Respuestas seguidas que el bot no entendió: dos seguidas derivan a un encargado.
     misses: int = 0
     # Último mensaje ya procesado: un reintento del trabajo no responde dos veces.

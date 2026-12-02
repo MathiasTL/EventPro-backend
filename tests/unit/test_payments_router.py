@@ -1,11 +1,14 @@
 from collections.abc import Iterator, Sequence
+from datetime import UTC, datetime
+from decimal import Decimal
+from typing import Any
 from uuid import UUID, uuid4
 
 import httpx
 import pytest
 from fastapi import FastAPI
 
-from app.application.dtos.payment_dto import PaymentFilters
+from app.application.dtos.payment_dto import PaymentFilters, QuoteApprovalFacts
 from app.application.use_cases.payment.audit_payment import AuditPaymentUseCase
 from app.application.use_cases.payment.get_payment import GetPaymentUseCase
 from app.application.use_cases.payment.get_payment_evidence import GetPaymentEvidenceUseCase
@@ -19,12 +22,15 @@ from app.core.config import get_settings
 from app.core.security import create_access_token
 from app.domain.entities.audit_log import AuditLog
 from app.domain.entities.payment import (
+    ManualReviewReason,
     Payment,
     PaymentAuditStatus,
     PaymentConcept,
     PaymentMethod,
     PaymentValidationStatus,
 )
+from app.domain.entities.quote import QuoteStatus
+from app.domain.value_objects.money import Money
 from app.domain.value_objects.role import Role
 from app.infrastructure.di import containers
 from app.main import create_app
@@ -49,11 +55,30 @@ class FakePaymentRepository:
         return self._items.get(payment_id)
 
     async def list_for_payment(self, filters: PaymentFilters) -> Sequence[Payment]:
+        self.last_filters = filters
         start = (max(1, filters.page) - 1) * max(1, filters.page_size)
         return tuple(self._items.values())[start : start + filters.page_size]
 
     async def count_for_payment(self, filters: PaymentFilters) -> int:
         return len(self._items)
+
+    async def quote_approval_facts(self, quote_ids: Any) -> dict[UUID, QuoteApprovalFacts]:
+        """Cotizaciones siempre en PAYMENT_STARTED y sin evento; el adelanto verificado, si hay."""
+
+        facts = {}
+        for quote_id in set(quote_ids):
+            verified = next(
+                (
+                    item.id
+                    for item in self._items.values()
+                    if item.quote_id == quote_id
+                    and item.concept is PaymentConcept.ADVANCE
+                    and item.validation_status is PaymentValidationStatus.VERIFIED
+                ),
+                None,
+            )
+            facts[quote_id] = QuoteApprovalFacts(QuoteStatus.PAYMENT_STARTED, False, verified)
+        return facts
 
     async def find_active_advance(self, quote_id: UUID) -> Payment | None:
         for item in self._items.values():
@@ -132,6 +157,7 @@ def web_app() -> Iterator[FastAPI]:
         repo
     )
     app.dependency_overrides[containers.get_evidence_storage] = lambda: storage
+    app.state.payment_repository = repo
     yield app
     app.dependency_overrides.clear()
 
@@ -288,6 +314,25 @@ async def test_list_payments_paginates(web_app: FastAPI) -> None:
     assert len(response.json()["items"]) == 1
 
 
+async def test_list_payments_passes_the_attention_filter(web_app: FastAPI) -> None:
+    repo = FakePaymentRepository()
+    web_app.dependency_overrides[containers.get_list_payments_use_case] = lambda: (
+        ListPaymentsUseCase(repo)
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=web_app), base_url="http://test"
+    ) as client:
+        default = await client.get(PATH, headers=authorization())
+        assert repo.last_filters.attention is False
+        response = await client.get(PATH, headers=authorization(), params={"attention": "true"})
+        forbidden = await client.get(
+            PATH, headers=authorization(Role.OPERADOR), params={"attention": "true"}
+        )
+    assert default.status_code == response.status_code == 200
+    assert repo.last_filters.attention is True
+    assert forbidden.status_code == 403
+
+
 async def test_audit_balance_payment_records_audit_log(web_app: FastAPI) -> None:
     from decimal import Decimal
 
@@ -334,3 +379,110 @@ async def test_refund_rejects_the_unspecified_method(web_app: FastAPI) -> None:
             json={"refund_method": PaymentMethod.UNSPECIFIED.value},
         )
     assert response.status_code == 422
+
+
+async def test_register_advance_payment_rejects_the_mercado_pago_method(web_app: FastAPI) -> None:
+    """Spec 10: MERCADO_PAGO solo lo registra el sistema al confirmar el pago del link."""
+
+    data, files = _multipart()
+    data["payment_method"] = PaymentMethod.MERCADO_PAGO.value
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=web_app), base_url="http://test"
+    ) as client:
+        response = await client.post(ADVANCE_PATH, headers=authorization(), data=data, files=files)
+    assert response.status_code == 422
+    assert "MERCADO_PAGO" in response.text
+
+
+async def test_mercado_pago_payment_shows_its_data_and_has_no_evidence(web_app: FastAPI) -> None:
+    approved_at = datetime(2026, 12, 1, 15, 30, tzinfo=UTC)
+    payment = Payment.from_mercado_pago(
+        quote_id=uuid4(),
+        amount=Money(Decimal("12.50")),
+        mp_payment_id="1234567890",
+        mp_date_approved=approved_at,
+    )
+    payment.require_manual_approval(ManualReviewReason.CONFLICT)
+    await web_app.state.payment_repository.save(payment)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=web_app), base_url="http://test"
+    ) as client:
+        detail = await client.get(f"{PATH}/{payment.id}", headers=authorization())
+        listing = await client.get(PATH, headers=authorization())
+        evidence = await client.get(f"{PATH}/{payment.id}/evidence", headers=authorization())
+    assert detail.status_code == 200, detail.text
+    body = detail.json()
+    assert body["payment_method"] == "MERCADO_PAGO"
+    assert body["has_evidence"] is False
+    assert body["mp_payment_id"] == "1234567890"
+    assert datetime.fromisoformat(body["mp_date_approved"]) == approved_at
+    assert body["manual_review_reason"] == "CONFLICT"
+    assert listing.json()["items"][0]["has_evidence"] is False
+    assert evidence.status_code == 404
+    assert "evidencia" in evidence.json()["detail"]
+
+
+async def test_manual_payment_reports_its_evidence(web_app: FastAPI) -> None:
+    data, files = _multipart()
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=web_app), base_url="http://test"
+    ) as client:
+        created = await client.post(ADVANCE_PATH, headers=authorization(), data=data, files=files)
+        detail = await client.get(f"{PATH}/{created.json()['payment_id']}", headers=authorization())
+    body = detail.json()
+    assert body["has_evidence"] is True
+    assert body["mp_payment_id"] is None
+    assert body["mp_date_approved"] is None
+    assert body["manual_review_reason"] is None
+
+
+async def _refund_mercado_pago_duplicate(
+    web_app: FastAPI, refund_method: str | None
+) -> httpx.Response:
+    """Duplicado de Mercado Pago en REFUND_PENDING, devuelto desde el panel (punto 8 del PR #64).
+
+    Con ``refund_method`` en ``None`` el cuerpo no lo incluye.
+    """
+
+    payment = Payment.from_mercado_pago(
+        quote_id=uuid4(),
+        amount=Money(Decimal("12.50")),
+        mp_payment_id="555",
+        mp_date_approved=datetime(2026, 12, 1, 15, 30, tzinfo=UTC),
+    )
+    payment.mark_duplicate()
+    await web_app.state.payment_repository.save(payment)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=web_app), base_url="http://test"
+    ) as client:
+        return await client.patch(
+            f"{PATH}/{payment.id}/refund",
+            headers=authorization(),
+            json={} if refund_method is None else {"refund_method": refund_method},
+        )
+
+
+async def test_8_a_mercado_pago_duplicate_is_refunded_with_a_staff_method(web_app: FastAPI) -> None:
+    """El encargado pudo devolverlo por otro medio, por ejemplo Yape."""
+
+    response = await _refund_mercado_pago_duplicate(web_app, PaymentMethod.YAPE.value)
+    assert response.status_code == 200, response.text
+    assert response.json()["validation_status"] == "REFUNDED"
+    assert response.json()["refund_method"] == "YAPE"
+
+
+async def test_8_a_mercado_pago_duplicate_is_refunded_with_its_own_method(
+    web_app: FastAPI,
+) -> None:
+    """MERCADO_PAGO es válido en la devolución (antes era 422)."""
+
+    response = await _refund_mercado_pago_duplicate(web_app, PaymentMethod.MERCADO_PAGO.value)
+    assert response.status_code == 200, response.text
+    assert response.json()["validation_status"] == "REFUNDED"
+    assert response.json()["refund_method"] == "MERCADO_PAGO"
+
+
+async def test_8_without_refund_method_the_payment_method_is_used(web_app: FastAPI) -> None:
+    response = await _refund_mercado_pago_duplicate(web_app, None)
+    assert response.status_code == 200, response.text
+    assert response.json()["refund_method"] == "MERCADO_PAGO"

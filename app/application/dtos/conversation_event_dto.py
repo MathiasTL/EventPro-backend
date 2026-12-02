@@ -18,6 +18,8 @@ class ConversationEventType(StrEnum):
     MESSAGE_CREATED = "message.created"
     MESSAGE_UPDATED = "message.updated"
     HANDOFF_REQUESTED = "handoff.requested"
+    # Un pago necesita a un encargado (spec 10, 4.5): viaja por el mismo canal que la bandeja.
+    PAYMENT_ATTENTION_REQUIRED = "payment.attention_required"
 
 
 @dataclass(frozen=True)

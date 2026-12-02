@@ -18,4 +18,7 @@ class GetPaymentEvidenceUseCase:
         payment = await self._payments.get_by_id(payment_id)
         if payment is None:
             raise ResourceNotFoundError("Pago no encontrado")
+        if payment.evidence_path is None:
+            # Mercado Pago: la prueba es el pago consultado, no una imagen (spec 10, 9.1).
+            raise ResourceNotFoundError("El pago no tiene evidencia adjunta")
         return await self._evidence.open(payment.evidence_path)

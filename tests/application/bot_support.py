@@ -4,8 +4,9 @@ from collections.abc import AsyncIterator, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from copy import deepcopy
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any, cast
-from uuid import NAMESPACE_URL, UUID, uuid5
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from app.application.dtos.catalog_dto import (
     ExtraDTO,
@@ -24,6 +25,13 @@ from app.application.dtos.messaging_dto import (
     ConversationSummary,
     MessageAttachment,
 )
+from app.application.dtos.payment_attention_dto import PaymentAttention
+from app.application.dtos.payment_link_dto import (
+    NoLinkReason,
+    PaymentCheckResult,
+    PaymentCheckStatus,
+    PaymentLinkResult,
+)
 from app.application.ports.output.bot_unit_of_work_port import BotTransaction
 from app.application.ports.output.catalog_read_port import ICatalogReadPort
 from app.application.ports.output.conversation_link_repository_port import (
@@ -36,6 +44,11 @@ from app.application.use_cases.bot.bot_handoff import BotHandoffRecorder
 from app.application.use_cases.bot.handle_incoming_message import HandleIncomingMessage
 from app.application.use_cases.bot.payment_receipt import PaymentReceiptHandler
 from app.application.use_cases.messaging.enqueue_message import EnqueueMessage
+from app.domain.entities.client import Client
+from app.domain.entities.payment import PaymentValidationStatus
+from app.domain.entities.payment_link import PaymentLink
+from app.domain.entities.quote import QuoteStatus
+from app.domain.exceptions.quote_exceptions import ClientNotFoundError
 from app.domain.exceptions.resource_exceptions import ResourceNotFoundError
 from app.domain.exceptions.storage_exceptions import EvidenceValidationError
 from app.domain.value_objects.phone_number import PhoneNumber
@@ -202,17 +215,102 @@ class FakeReceiptStorage:
         return self.stored[evidence_path]
 
 
+class FakeCreatePaymentLink:
+    """Link de pago en memoria: con ``reason`` en ``None`` crea el link y pasa a PAYMENT_STARTED."""
+
+    def __init__(self, store: FakeQuoteStore) -> None:
+        self.store = store
+        self.reason: NoLinkReason | None = None
+        self.calls: list[UUID] = []
+
+    async def execute(self, quote_id: UUID) -> PaymentLinkResult:
+        self.calls.append(quote_id)
+        if self.reason is not None:
+            return PaymentLinkResult(None, self.reason)
+        quote = self.store.get_quote(quote_id)
+        quote.status = QuoteStatus.PAYMENT_STARTED
+        number = len(self.calls)
+        return PaymentLinkResult(
+            PaymentLink(
+                quote_id=quote_id,
+                preference_id=f"pref-{number}",
+                checkout_url=f"https://mp.test/checkout?pref_id=pref-{number}",
+                expires_at=quote.expires_at,
+            )
+        )
+
+
+class FakeCheckPayment:
+    """ "Ya pagué" en memoria: responde los resultados en orden; sin más, no encontró el pago."""
+
+    def __init__(self) -> None:
+        self.results: list[PaymentCheckResult] = []
+        self.calls: list[UUID] = []
+
+    async def execute(self, quote_id: UUID) -> PaymentCheckResult:
+        self.calls.append(quote_id)
+        if self.results:
+            return self.results.pop(0)
+        return PaymentCheckResult(PaymentCheckStatus.NOT_FOUND)
+
+
+class FakeClients:
+    """Repositorio de clientes mínimo: el notificador de pagos solo lee el teléfono."""
+
+    def __init__(self, store: FakeQuoteStore) -> None:
+        self.store = store
+
+    async def get_by_id(self, client_id: UUID) -> Client | None:
+        try:
+            stored = self.store.get_client(client_id)
+        except ClientNotFoundError:
+            return None
+        return Client(id=stored.id, phone=PhoneNumber(stored.phone), full_name=stored.full_name)
+
+
 class FakeRegisterReceipt:
     """Registro del adelanto del bot: guarda las llamadas y puede fallar a pedido."""
 
     def __init__(self) -> None:
         self.registered: list[tuple[UUID, str]] = []
+        self.payment_ids: list[UUID] = []
         self.error: Exception | None = None
 
-    async def execute(self, quote_id: UUID, evidence_path: str) -> None:
+    async def execute(self, quote_id: UUID, evidence_path: str) -> UUID:
         if self.error is not None:
             raise self.error
         self.registered.append((quote_id, evidence_path))
+        self.payment_ids.append(uuid4())
+        return self.payment_ids[-1]
+
+
+class RecordingAttention:
+    """Doble de ``IPaymentAttentionPort``: guarda los avisos al encargado."""
+
+    def __init__(self) -> None:
+        self.notices: list[PaymentAttention] = []
+
+    async def notify(self, attention: PaymentAttention) -> None:
+        self.notices.append(attention)
+
+    @property
+    def reasons(self) -> list[str]:
+        return [notice.reason.value for notice in self.notices]
+
+
+class FakeAdvanceReader:
+    """Lectura del adelanto para corregir la sesión: verificado o activo por cotización."""
+
+    def __init__(self) -> None:
+        self.verified: set[UUID] = set()
+        self.active: dict[UUID, PaymentValidationStatus] = {}
+
+    async def find_verified_advance(self, quote_id: UUID) -> object | None:
+        return SimpleNamespace(id=quote_id) if quote_id in self.verified else None
+
+    async def find_active_advance(self, quote_id: UUID) -> object | None:
+        status = self.active.get(quote_id)
+        return SimpleNamespace(validation_status=status) if status is not None else None
 
 
 class _LinkUnitOfWork:
@@ -270,23 +368,33 @@ class BotHarness:
         lock: FakeLock | None = None,
         model: ILanguageModelPort | None = None,
         turn_budget_seconds: float = 20.0,
+        payments: bool = False,
+        payment_handoff: bool = False,
     ) -> None:
         self.outbox = InMemoryOutboxStore()
         self.quotes = FakeQuoteStore()
-        self.create_quote = FakeCreateQuote(self.quotes)
-        self.pay_advance = FakePayAdvance(self.quotes)
+        self.clock = FixedClock()
+        # Con link de pago, las cotizaciones usan el reloj del arnés para que su vencimiento
+        # tenga sentido; sin él, los fakes conservan su reloj fijo de siempre.
+        quote_clock = self.clock if payments else None
+        self.create_quote = FakeCreateQuote(self.quotes, clock=quote_clock)
+        self.pay_advance = FakePayAdvance(self.quotes, clock=quote_clock)
+        self.payment_link = FakeCreatePaymentLink(self.quotes) if payments else None
+        self.payment_check = FakeCheckPayment() if payments else None
+        self.clients = FakeClients(self.quotes)
         self.catalog = catalog or FakeCatalog()
         self.sessions = InMemoryConversationSessionAdapter()
         self.messaging = RecordingMessaging()
         self.storage = FakeReceiptStorage()
         self.register_receipt = FakeRegisterReceipt()
-        self.clock = FixedClock()
         self.create_quote_override: Any = None
         self.links = InMemoryConversationLinkRepository()
         self.link_uow = _LinkUnitOfWork(self.links)
         # Transacciones propias de la derivación: se pueden romper sin afectar el turno.
         self.handoff_link_uow = _LinkUnitOfWork(self.links)
         self.publisher = InMemoryConversationEventPublisher()
+        self.attention = RecordingAttention()
+        self.advances = FakeAdvanceReader()
         self._counter = 0
         self.use_case = HandleIncomingMessage(
             unit_of_work=self._unit_of_work,
@@ -306,11 +414,15 @@ class BotHarness:
                 messaging=cast("IMessagingPort", self.messaging),
                 storage=self.storage,
             ),
+            attention=self.attention,
+            payment_handoff=payment_handoff,
             agent=ConversationAgent(
                 unit_of_work=self._unit_of_work,
                 model=model,
                 clock=self.clock,
                 turn_budget_seconds=turn_budget_seconds,
+                attention=self.attention,
+                payment_handoff=payment_handoff,
             )
             if model is not None
             else None,
@@ -329,6 +441,10 @@ class BotHarness:
                 register_receipt=self.register_receipt,
                 catalog=self.catalog,
                 conversation_links=links,
+                create_payment_link=self.payment_link,
+                check_payment=self.payment_check,
+                clients=self.clients,  # type: ignore[arg-type]
+                payments=self.advances,  # type: ignore[arg-type]
             )
 
     @property
