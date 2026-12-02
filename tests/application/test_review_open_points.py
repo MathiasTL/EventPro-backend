@@ -1,9 +1,7 @@
 """Puntos de la revisión del PR #64 que Mathias dejó sin verificar.
 
-Cada prueba reproduce un punto; el 1, el 2, el 3 y el 7 ya están corregidos. Las marcadas
-``xfail(strict=True)`` confirman un problema real: fallan hoy y, cuando se corrija, pasarán y
-``strict`` obligará a quitar la marca. Los puntos 4 y 5 se reproducen sobre PostgreSQL en
-``tests/integration/test_review_open_points.py``.
+Cada prueba reproduce un punto; el 1, el 2, el 3 y el 7 ya están corregidos. Los puntos 4 y 5
+se reproducen sobre PostgreSQL en ``tests/integration/test_review_open_points.py``.
 """
 
 import asyncio
@@ -541,11 +539,6 @@ def test_7_negations_and_other_meanings_are_not_an_already_paid(text: str) -> No
 # --- 9. Documentación de develop (PR #44) ------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Punto 9: la API y la matriz RBAC fusionadas en develop aún dejan las rutas 'a definir "
-    "por el constructor' que el código ya definió.",
-)
 def test_9_the_api_docs_name_the_routes_the_code_defines() -> None:
     api = (DOCS / "04-api" / "01-especificacion-endpoints-rest.md").read_text(encoding="utf-8")
     rbac = (DOCS / "04-api" / "02-matriz-rbac-y-seguridad.md").read_text(encoding="utf-8")
