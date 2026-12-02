@@ -32,7 +32,7 @@ Al aprobar con `POST /overrides/payments/{id}/approve-simultaneous`:
   - Si el horario está libre o en sobrecupo, se aprueba.
   - Si sigue en `CONFLICT`, la aprobación se rechaza con `409 slot-still-in-conflict`, salvo que el encargado envíe `resolution_note` (hasta 1000 caracteres) con la solución acordada con el cliente. La nota queda en la auditoría de la aprobación.
 
-## 3. Modelo de datos (migraciones 0012, 0013 y 0014)
+## 3. Modelo de datos (migraciones 0012 a 0015)
 
 **Tabla `quote_payment_links`, en lugar de columnas en `quotes`.** Una cotización tiene a lo sumo un link y el link tiene su propio ciclo de vida (anulado por conflicto, D5), así que se separó en una tabla:
 
@@ -46,8 +46,9 @@ Al aprobar con `POST /overrides/payments/{id}/approve-simultaneous`:
 | `status` | VARCHAR(10) | `ACTIVE` o `VOIDED` (`ck_quote_payment_links_status`). |
 | `voided_at` | TIMESTAMPTZ | Obligatorio si y solo si `VOIDED` (`ck_quote_payment_links_voided_at`). |
 | `created_at` | TIMESTAMPTZ | |
+| `last_polled_at` | TIMESTAMPTZ | Última consulta del cron; nulo si nunca se consultó. Migración 0015 (revisión del PR #64, punto 2). |
 
-Índice `ix_quote_payment_links_status_expires_at` para la consulta periódica. Un link vencido sigue `ACTIVE` hasta que pasa el margen: el vencimiento se lee de `expires_at`.
+Índice `ix_quote_payment_links_status_expires_at` para la consulta periódica. El cron recorre los links primero los nunca consultados y luego por `last_polled_at` más antiguo; los links que ya existían quedan en nulo al migrar y van primero. Un link vencido sigue `ACTIVE` hasta que pasa el margen: el vencimiento se lee de `expires_at`.
 
 **Columnas nuevas de `payments`:**
 
@@ -115,7 +116,7 @@ Se publica después de confirmar y solo desde la llamada que registró el pago: 
 | `MERCADOPAGO_CONNECT_TIMEOUT_SECONDS` | 2 s | Debe caber en el total (se valida al arrancar). |
 | Trabajo `process_gateway_event` del worker | 60 s (antes 30 s) | Peor turno del agente: 20 s de modelo + "ya pagué" con tres llamadas a Mercado Pago (3 × 6 s) + unos 10 s de base de datos y contrato = 48 s. |
 | Cerrojo del turno del bot (`LOCK_TTL_SECONDS`) | 60 s (antes 30 s) | Dura lo mismo que el trabajo, para que otro mensaje del cliente no entre a mitad del turno. |
-| Cron `poll_mercado_pago_payments` | 300 s de tiempo máximo, lotes de 50, cada 60 s | Deja terminar un lote con Mercado Pago lento; dos cerrojos (proceso y Redis) y `unique=True` evitan ciclos simultáneos. |
+| Cron `poll_mercado_pago_payments` | 300 s de tiempo máximo, páginas de 50, cada 60 s; el ciclo se detiene solo a los 240 s | Un ciclo recorre todas las páginas de links. Si el tiempo no alcanza, se detiene antes del tope, registra `mercado_pago_poll_time_budget_exhausted` y el ciclo siguiente sigue por los no consultados o los de consulta más antigua (`last_polled_at`). Un link que falla también queda marcado y no bloquea a los demás. Dos cerrojos (proceso y Redis) y `unique=True` evitan ciclos simultáneos. |
 | Margen de `expire_due_quotes` | 5 min | Igual o mayor que el intervalo de consulta (se valida al arrancar). |
 
 Un test verifica que el peor turno quepa en el trabajo y que el cerrojo dure al menos lo mismo.

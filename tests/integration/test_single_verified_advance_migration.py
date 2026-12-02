@@ -1,4 +1,4 @@
-"""Migración 0014_single_verified_advance sobre PostgreSQL 16 real (upgrade y downgrade)."""
+"""Migraciones 0014_single_verified_advance y 0015_link_last_polled_at sobre PostgreSQL 16 real."""
 
 from __future__ import annotations
 
@@ -137,3 +137,27 @@ def test_index_is_partial_on_verified_advances(database_url: str) -> None:
     indexdef = _with_engine(database_url, definition)
     assert "UNIQUE" in indexdef and "(quote_id)" in indexdef
     assert "'ADVANCE'" in indexdef and "'VERIFIED'" in indexdef
+
+
+def test_0015_adds_last_polled_at_and_downgrade_drops_it(database_url: str) -> None:
+    """Punto 2 de la revisión del PR #64: última consulta del cron en cada link."""
+
+    async def has_column(engine: AsyncEngine) -> bool:
+        async with engine.connect() as connection:
+            return bool(
+                await connection.scalar(
+                    text(
+                        "SELECT count(*) FROM information_schema.columns WHERE "
+                        "table_name='quote_payment_links' AND column_name='last_polled_at' "
+                        "AND is_nullable='YES'"
+                    )
+                )
+            )
+
+    config = _config(database_url)
+    command.upgrade(config, "head")
+    assert _with_engine(database_url, has_column)
+    command.downgrade(config, "0014_single_verified_advance")
+    assert not _with_engine(database_url, has_column)
+    command.upgrade(config, "head")
+    assert _with_engine(database_url, has_column)

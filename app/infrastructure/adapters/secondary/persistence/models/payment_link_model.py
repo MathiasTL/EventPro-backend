@@ -1,4 +1,7 @@
-"""Tabla quote_payment_links (0012_mercado_pago_link): un link de Mercado Pago por cotización."""
+"""Tabla quote_payment_links (0012_mercado_pago_link): un link de Mercado Pago por cotización.
+
+``last_polled_at`` (0015_link_last_polled_at) ordena la consulta periódica.
+"""
 
 from datetime import datetime
 from uuid import UUID
@@ -32,6 +35,8 @@ class PaymentLinkModel(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     status: Mapped[str] = mapped_column(String(10), nullable=False, server_default=text("'ACTIVE'"))
     voided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Última consulta del cron; ``None`` si nunca se consultó (va primero).
+    last_polled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP")
     )

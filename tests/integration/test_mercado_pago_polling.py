@@ -266,3 +266,110 @@ async def test_the_voided_rival_is_told_its_slot_is_gone(scenario: Any) -> None:
     )
     assert await _messages_for(scenario, texts.PAYMENT_LINK_VOIDED, phone) == before + 1
     await containers.get_conversation_session_port().clear(rival_conversation)
+
+
+# --- Más links que una página (punto 2 de la revisión del PR #64) -------------------------------
+
+
+class _SearchLog(FakePaymentGatewayAdapter):
+    """Registra qué cotizaciones buscó el cron y sirve de reloj: un segundo por búsqueda."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.searched: list[str] = []
+
+    async def search_payments(self, external_reference: str) -> Any:
+        self.searched.append(external_reference)
+        return await super().search_payments(external_reference)
+
+    def ticks(self) -> float:
+        return float(len(self.searched))
+
+
+async def _many_links(scenario: Any, count: int) -> list[UUID]:
+    """Cotizaciones en PAYMENT_STARTED con un link vigente cada una, insertadas directamente."""
+
+    quote_id = await _quote(scenario)
+    ids = [uuid4() for _ in range(count)]
+    now = datetime.now(UTC)
+    async with scenario[1]() as session, session.begin():
+        for index, new_id in enumerate(ids):
+            await session.execute(
+                text(
+                    "INSERT INTO quotes (id, client_id, event_date, event_time, location_address, "
+                    "location_district, package_id, services_subtotal, total_amount, "
+                    "advance_amount, pending_balance, sent_at, expires_at, status, source) "
+                    "SELECT :id, client_id, event_date, event_time, location_address, "
+                    "location_district, package_id, services_subtotal, total_amount, "
+                    "advance_amount, pending_balance, sent_at, expires_at, 'PAYMENT_STARTED', "
+                    "'WHATSAPP' FROM quotes WHERE id=:q"
+                ),
+                {"id": new_id, "q": quote_id},
+            )
+            await session.execute(
+                text(
+                    "INSERT INTO quote_payment_links (quote_id, preference_id, checkout_url, "
+                    "expires_at) VALUES (:q, :p, 'https://mp.test/checkout', :e)"
+                ),
+                {"q": new_id, "p": f"pref-{new_id.hex}", "e": now + timedelta(minutes=60 + index)},
+            )
+    return [quote_id, *ids]
+
+
+async def _pollable(scenario: Any) -> int:
+    return await _scalar(
+        scenario,
+        "SELECT count(*) FROM quote_payment_links l JOIN quotes q ON q.id=l.quote_id "
+        "WHERE l.status IN ('ACTIVE','VOIDED') AND l.expires_at > now() - interval '5 minutes' "
+        "AND q.status IN ('PAYMENT_STARTED','EXPIRED')",
+    )
+
+
+async def test_one_cycle_polls_more_links_than_a_page(scenario: Any) -> None:
+    quote_ids = await _many_links(scenario, 70)
+    gateway = _SearchLog()
+    poller = PollMercadoPagoPayments(
+        gateway,
+        containers.get_mercado_pago_unit_of_work(),
+        _use_case(gateway),
+        SystemClockAdapter(),
+        grace=GRACE,
+    )
+
+    summary = await poller.execute()
+
+    assert summary.pending is False and summary.checked >= len(quote_ids)
+    assert {str(quote_id) for quote_id in quote_ids} <= set(gateway.searched)
+    assert len(gateway.searched) == len(set(gateway.searched))
+    assert await _scalar(
+        scenario,
+        "SELECT count(*) FROM quote_payment_links WHERE quote_id = ANY(:ids) "
+        "AND last_polled_at IS NOT NULL",
+        ids=quote_ids,
+    ) == len(quote_ids)
+
+
+async def test_without_time_the_next_cycle_continues_where_it_stopped(scenario: Any) -> None:
+    quote_ids = await _many_links(scenario, 70)
+    total = await _pollable(scenario)
+    gateway = _SearchLog()
+    per_cycle = total // 2 + 1
+    poller = PollMercadoPagoPayments(
+        gateway,
+        containers.get_mercado_pago_unit_of_work(),
+        _use_case(gateway),
+        SystemClockAdapter(),
+        grace=GRACE,
+        time_budget=timedelta(seconds=per_cycle),
+        monotonic=gateway.ticks,
+    )
+
+    first = await poller.execute()
+    second = await poller.execute()
+
+    assert first.pending is True and first.checked == per_cycle
+    # El segundo ciclo empieza por los que el primero no alcanzó: entre los dos, todos.
+    second_new = gateway.searched[per_cycle:total]
+    assert set(second_new).isdisjoint(gateway.searched[:per_cycle])
+    assert {str(quote_id) for quote_id in quote_ids} <= set(gateway.searched)
+    assert second.checked >= total - per_cycle

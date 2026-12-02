@@ -58,6 +58,7 @@ MERCADO_PAGO_PAYMENT_TIMEOUT_SECONDS = 60
 MERCADO_PAGO_PAYMENT_RETRY_BASE_SECONDS = 10
 # Consulta periódica: un ciclo lento no debe solaparse con el siguiente ni en este worker (cerrojo
 # del contexto) ni en otro (cerrojo de Redis). El tope deja terminar un lote con Mercado Pago lento.
+# El ciclo se detiene solo antes (DEFAULT_TIME_BUDGET, 240 s) y el siguiente sigue donde quedó.
 POLL_TIMEOUT_SECONDS = 300
 POLL_LOCK_KEY = "eventpro:mercadopago:poll"
 
@@ -157,7 +158,7 @@ async def process_mercado_pago_payment(ctx: dict[str, Any], mp_payment_id: str) 
     return str(outcome.status.value)
 
 
-async def poll_mercado_pago_payments(ctx: dict[str, Any]) -> dict[str, int] | None:
+async def poll_mercado_pago_payments(ctx: dict[str, Any]) -> dict[str, int | bool] | None:
     """Un ciclo de ``PollMercadoPagoPayments``; sin credenciales no consulta nada."""
 
     lock: asyncio.Lock = ctx["poll_lock"]

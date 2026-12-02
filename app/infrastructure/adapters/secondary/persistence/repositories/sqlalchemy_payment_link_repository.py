@@ -1,10 +1,10 @@
 """Repositorio de links de pago con SQLAlchemy; la transacción es del llamador."""
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from datetime import date, datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.entities.payment_link import PaymentLink, PaymentLinkStatus
@@ -47,9 +47,14 @@ class SqlAlchemyPaymentLinkRepository:
         return payment_link_to_domain(row) if row is not None else None
 
     async def list_pollable(
-        self, *, now: datetime, grace: timedelta, limit: int
+        self,
+        *,
+        now: datetime,
+        grace: timedelta,
+        limit: int,
+        exclude: Collection[UUID] = (),
     ) -> Sequence[PaymentLink]:
-        rows = await self._session.scalars(
+        query = (
             select(PaymentLinkModel)
             .join(QuoteModel, QuoteModel.id == PaymentLinkModel.quote_id)
             .where(
@@ -60,10 +65,25 @@ class SqlAlchemyPaymentLinkRepository:
                 PaymentLinkModel.expires_at > now - grace,
                 QuoteModel.status.in_(["PAYMENT_STARTED", "EXPIRED"]),
             )
-            .order_by(PaymentLinkModel.expires_at, PaymentLinkModel.id)
+            # Los nunca consultados primero; luego la consulta más antigua (punto 2 del PR #64).
+            .order_by(
+                PaymentLinkModel.last_polled_at.asc().nulls_first(),
+                PaymentLinkModel.expires_at,
+                PaymentLinkModel.id,
+            )
             .limit(limit)
         )
+        if exclude:
+            query = query.where(PaymentLinkModel.id.not_in(list(exclude)))
+        rows = await self._session.scalars(query)
         return tuple(payment_link_to_domain(row) for row in rows)
+
+    async def mark_polled(self, link_id: UUID, polled_at: datetime) -> None:
+        await self._session.execute(
+            update(PaymentLinkModel)
+            .where(PaymentLinkModel.id == link_id)
+            .values(last_polled_at=polled_at)
+        )
 
     async def list_active_for_event_dates(
         self, event_dates: Iterable[date], *, now: datetime, exclude_quote_id: UUID | None = None

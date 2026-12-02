@@ -1,6 +1,6 @@
 """Puntos de la revisión del PR #64 que Mathias dejó sin verificar.
 
-Cada prueba reproduce un punto; el 1, el 3 y el 7 ya están corregidos. Las marcadas
+Cada prueba reproduce un punto; el 1, el 2, el 3 y el 7 ya están corregidos. Las marcadas
 ``xfail(strict=True)`` confirman un problema real: fallan hoy y, cuando se corrija, pasarán y
 ``strict`` obligará a quitar la marca. Los puntos 4 y 5 se reproducen sobre PostgreSQL en
 ``tests/integration/test_review_open_points.py``.
@@ -240,32 +240,72 @@ def test_1_the_agent_prompt_asks_to_check_after_a_voided_link() -> None:
     assert "si su link de pago se anuló" in prompt
 
 
-# --- 2. Más links que el lote del cron -------------------------------------------------------
+# --- 2. Más links que el lote del cron (corregido) -------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Punto 2: list_pollable ordena por expires_at y toma 50; los mismos 50 se repiten en "
-    "cada ciclo y el link que vence más tarde no se consulta hasta que esos venzan.",
-)
-async def test_2_a_link_beyond_the_batch_is_polled_within_a_few_cycles() -> None:
-    uow = InMemoryMercadoPagoUnitOfWork()
-    quotes = [make_quote() for _ in range(DEFAULT_BATCH_SIZE + 1)]
+class _SearchLog(FakePaymentGatewayAdapter):
+    """Registra qué cotizaciones buscó el cron y sirve de reloj: un segundo por búsqueda."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.searched: list[str] = []
+
+    async def search_payments(self, external_reference: str) -> Any:
+        self.searched.append(external_reference)
+        return await super().search_payments(external_reference)
+
+    def ticks(self) -> float:
+        return float(len(self.searched))
+
+
+def _many_links(uow: InMemoryMercadoPagoUnitOfWork, count: int) -> list[Any]:
+    quotes = [make_quote() for _ in range(count)]
     for index, quote in enumerate(quotes):
         uow.add_quote(
             quote, link=make_link(quote, expires_at=NOW + timedelta(hours=1, minutes=index))
         )
-    gateway = FakePaymentGatewayAdapter()
+    return quotes
+
+
+async def test_2_one_cycle_polls_every_link_beyond_the_batch() -> None:
+    uow = InMemoryMercadoPagoUnitOfWork()
+    quotes = _many_links(uow, DEFAULT_BATCH_SIZE * 2 + 20)
+    gateway = _SearchLog()
     newest = quotes[-1]
     remote = gateway.add_payment(
         quote_id=newest.id, amount=ADVANCE, date_approved=NOW - timedelta(minutes=1)
     )
 
-    poll = _poll(gateway, uow)
-    for _ in range(3):
-        await poll.execute()
+    summary = await _poll(gateway, uow).execute()
 
+    assert summary.checked == len(quotes) and summary.pending is False
+    assert sorted(gateway.searched) == sorted(str(quote.id) for quote in quotes)
     assert _recorded(uow, remote.mp_payment_id)
+
+
+async def test_2_without_time_the_next_cycle_continues_where_it_stopped() -> None:
+    uow = InMemoryMercadoPagoUnitOfWork()
+    quotes = _many_links(uow, DEFAULT_BATCH_SIZE + 30)
+    gateway = _SearchLog()
+    # Cada ciclo alcanza para 45 búsquedas: hacen falta dos.
+    poll = PollMercadoPagoPayments(
+        gateway,
+        uow,
+        _process(gateway, uow),
+        FixedClock(),
+        grace=GRACE,
+        time_budget=timedelta(seconds=45),
+        monotonic=gateway.ticks,
+    )
+
+    first = await poll.execute()
+    second = await poll.execute()
+
+    assert (first.checked, first.pending) == (45, True)
+    assert (second.checked, second.pending) == (45, True)
+    # Entre los dos ciclos se consultaron todos y el segundo empezó por los que faltaban.
+    assert {str(quote.id) for quote in quotes} <= set(gateway.searched)
+    assert set(gateway.searched[45:80]).isdisjoint(gateway.searched[:45])
 
 
 # --- 3. Interrupción después del commit (corregido) -------------------------------------------

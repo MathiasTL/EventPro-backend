@@ -104,7 +104,10 @@ def test_revision_chain_is_linear_from_0003() -> None:
     single_advance_revision = script.get_revision("0014_single_verified_advance")
     assert single_advance_revision is not None
     assert single_advance_revision.down_revision == "0013_mp_payment_audit_action"
-    assert script.get_heads() == ["0014_single_verified_advance"]
+    polled_revision = script.get_revision("0015_link_last_polled_at")
+    assert polled_revision is not None
+    assert polled_revision.down_revision == "0014_single_verified_advance"
+    assert script.get_heads() == ["0015_link_last_polled_at"]
 
 
 def test_upgrade_adds_columns_and_default_and_downgrade_restores_them(database_url: str) -> None:

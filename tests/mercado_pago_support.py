@@ -1,6 +1,6 @@
 """Dobles en memoria de la unidad de trabajo de Mercado Pago para pruebas unitarias (spec 10)."""
 
-from collections.abc import AsyncIterator, Iterable, Sequence
+from collections.abc import AsyncIterator, Collection, Iterable, Sequence
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -83,6 +83,8 @@ class InMemoryState:
     quotes: dict[UUID, Quote] = field(default_factory=dict)
     payments: dict[UUID, Payment] = field(default_factory=dict)
     links: dict[UUID, PaymentLink] = field(default_factory=dict)
+    # link_id -> última consulta del cron (``last_polled_at``).
+    polled_at: dict[UUID, datetime] = field(default_factory=dict)
     events: dict[UUID, UUID] = field(default_factory=dict)  # quote_id -> event_id
     audit: list[Any] = field(default_factory=list)
     availability: dict[UUID, AvailabilityStatus] = field(default_factory=dict)
@@ -178,7 +180,12 @@ class _Links:
         return self._state.links.get(quote_id)
 
     async def list_pollable(
-        self, *, now: datetime, grace: timedelta, limit: int
+        self,
+        *,
+        now: datetime,
+        grace: timedelta,
+        limit: int,
+        exclude: Collection[UUID] = (),
     ) -> Sequence[PaymentLink]:
         open_statuses = (QuoteStatus.PAYMENT_STARTED, QuoteStatus.EXPIRED)
         found = [
@@ -187,8 +194,17 @@ class _Links:
             if link.status in (PaymentLinkStatus.ACTIVE, PaymentLinkStatus.VOIDED)
             and link.expires_at > now - grace
             and self._state.quotes[link.quote_id].status in open_statuses
+            and link.id not in exclude
         ]
-        return sorted(found, key=lambda link: link.expires_at)[:limit]
+
+        def order(link: PaymentLink) -> tuple[bool, datetime, datetime, str]:
+            polled = self._state.polled_at.get(link.id)
+            return (polled is not None, polled or now, link.expires_at, str(link.id))
+
+        return sorted(found, key=order)[:limit]
+
+    async def mark_polled(self, link_id: UUID, polled_at: datetime) -> None:
+        self._state.polled_at[link_id] = polled_at
 
     async def list_active_for_event_dates(
         self, event_dates: Iterable[date], *, now: datetime, exclude_quote_id: UUID | None = None

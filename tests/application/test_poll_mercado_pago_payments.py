@@ -221,16 +221,80 @@ async def test_an_expired_quote_within_the_margin_is_still_polled() -> None:
     assert notifier.outcomes[0].status is ProcessStatus.MANUAL_REVIEW
 
 
-async def test_the_batch_size_bounds_a_cycle() -> None:
+async def test_the_batch_size_is_a_page_and_a_cycle_walks_every_page() -> None:
     uow, gateway = InMemoryMercadoPagoUnitOfWork(), FakePaymentGatewayAdapter()
     for minutes in (10, 20, 30):
         _with_link(uow, make_quote(), expires_at=NOW + timedelta(minutes=minutes))
-    assert (await _poller(uow, gateway, batch_size=2).execute()).checked == 2
+    summary = await _poller(uow, gateway, batch_size=2).execute()
+    assert summary == PollSummary(checked=3)
+    assert gateway.calls == ["search_payments"] * 3
+    assert len(uow.state.polled_at) == 3
+
+
+async def test_never_polled_links_go_first_and_then_the_oldest_poll() -> None:
+    uow = InMemoryMercadoPagoUnitOfWork()
+    soon = _with_link(uow, make_quote(), expires_at=NOW + timedelta(minutes=10))
+    later = _with_link(uow, make_quote(), expires_at=NOW + timedelta(minutes=50))
+    new = _with_link(uow, make_quote(), expires_at=NOW + timedelta(minutes=90))
+    links = uow.state.links
+    uow.state.polled_at[links[soon.id].id] = NOW - timedelta(minutes=1)
+    uow.state.polled_at[links[later.id].id] = NOW - timedelta(minutes=5)
+
+    async with uow() as tx:
+        page = await tx.payment_links.list_pollable(now=NOW, grace=GRACE, limit=10)
+
+    assert [link.quote_id for link in page] == [new.id, later.id, soon.id]
+
+
+async def test_a_failing_link_is_marked_polled_and_does_not_block_the_rest() -> None:
+    uow = InMemoryMercadoPagoUnitOfWork()
+    broken = _with_link(uow, make_quote(), expires_at=NOW + timedelta(minutes=5))
+    _with_link(uow, make_quote(), expires_at=NOW + timedelta(minutes=30))
+    gateway = FlakyGateway(broken.id)
+
+    summary = await _poller(uow, gateway).execute()
+
+    assert (summary.checked, summary.failed) == (2, 1)
+    assert uow.state.links[broken.id].id in uow.state.polled_at
+
+
+async def test_the_cycle_stops_when_its_time_is_over() -> None:
+    uow, gateway = InMemoryMercadoPagoUnitOfWork(), FakePaymentGatewayAdapter()
+    for minutes in (10, 20, 30):
+        _with_link(uow, make_quote(), expires_at=NOW + timedelta(minutes=minutes))
+    ticks = iter([0.0, 0.0, 0.0, 5.0, 11.0])
+    poller = PollMercadoPagoPayments(
+        gateway,
+        uow,
+        ProcessMercadoPagoPayment(gateway, uow, FixedClock()),
+        FixedClock(),
+        grace=GRACE,
+        time_budget=timedelta(seconds=10),
+        monotonic=lambda: next(ticks),
+    )
+
+    with capture_logs() as logs:
+        summary = await poller.execute()
+
+    assert summary == PollSummary(checked=2, pending=True)
+    assert any(entry["event"] == "mercado_pago_poll_time_budget_exhausted" for entry in logs)
 
 
 def test_the_batch_size_must_be_positive() -> None:
     with pytest.raises(ValueError, match="batch_size"):
         _poller(InMemoryMercadoPagoUnitOfWork(), None, batch_size=0)
+
+
+def test_the_time_budget_must_be_positive() -> None:
+    with pytest.raises(ValueError, match="time_budget"):
+        PollMercadoPagoPayments(
+            None,
+            InMemoryMercadoPagoUnitOfWork(),
+            ProcessMercadoPagoPayment(None, InMemoryMercadoPagoUnitOfWork(), FixedClock()),
+            FixedClock(),
+            grace=GRACE,
+            time_budget=timedelta(0),
+        )
 
 
 # --- ExpireDueQuotes con margen -------------------------------------------------------------------
