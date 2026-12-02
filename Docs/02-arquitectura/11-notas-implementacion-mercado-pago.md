@@ -77,9 +77,10 @@ Un pago de Mercado Pago aprobado con cupo queda `VERIFIED` con `verified_by_user
 | :--- | :--- | :--- |
 | `POST /api/v1/webhooks/mercado-pago` | Público, sin JWT; lo autentica la firma | Valida `x-signature` (HMAC-SHA256 sobre `id:{data.id};request-id:{x-request-id};ts:{ts};`, ventana de 5 minutos) y responde `401` si la firma no es válida o no hay secreto configurado. Deduplica por `x-request-id` durante 48 h, encola el trabajo y responde `200` (`RECEIVED`, o `IGNORED` si no es un pago). Responde `503` si no pudo encolar, para que Mercado Pago reintente. Límite de 120 solicitudes por minuto. No confía en el cuerpo: el worker consulta el pago. |
 | `GET /api/v1/payments?attention=true` | `ENCARGADO`, `SUPERADMIN` (otros roles: `403`) | Solo pagos `PENDING_VERIFICATION`, `REQUIRES_MANUAL_APPROVAL` y `REFUND_PENDING`, con `manual_review_reason`. Se combina con los demás filtros. Es el indicador persistente de §4.5. |
-| `PATCH /api/v1/payments/{id}/verify` | Sin cambios | `event_id` opcional (C1). `409 advance-already-verified` si la cotización ya tiene otro adelanto verificado. Nuevo `status: "DUPLICATE"`: con otro adelanto verificado, pasa a `REFUND_PENDING` con motivo `DUPLICATE` y queda registrado el encargado que decidió; sin otro verificado responde `409`. Luego se devuelve con `PATCH /payments/{id}/refund` (C12). |
-| `POST /api/v1/overrides/payments/{id}/approve-simultaneous` | Sin cambios | `event_id` opcional; `resolution_note` opcional y `409 slot-still-in-conflict` (C6). `APPROVE` responde `409 advance-already-verified` si ya hay otro adelanto verificado; `REJECT` lo lleva a `REFUND_PENDING` como siempre (C12). |
+| `PATCH /api/v1/payments/{id}/verify` | Sin cambios | `event_id` opcional (C1). `409 advance-already-verified` si la cotización ya tiene otro adelanto verificado. Nuevo `status: "DUPLICATE"`: con otro adelanto verificado, pasa a `REFUND_PENDING` con motivo `DUPLICATE` y queda registrado el encargado que decidió; sin otro verificado responde `409`. Luego se devuelve con `PATCH /payments/{id}/refund` (C12). `VERIFIED` responde `409 quote-not-convertible` si la cotización ya no admite el evento. |
+| `POST /api/v1/overrides/payments/{id}/approve-simultaneous` | Sin cambios | `event_id` opcional; `resolution_note` opcional y `409 slot-still-in-conflict` (C6). `APPROVE` responde `409 advance-already-verified` si ya hay otro adelanto verificado y `409 quote-not-convertible` si la cotización ya no admite el evento; `REJECT` lo lleva a `REFUND_PENDING` como siempre (C12). |
 | `GET /api/v1/payments/{id}/evidence` | Sin cambios | `404` para un pago `MERCADO_PAGO`, que no tiene imagen. |
+| `GET /api/v1/payments` y `GET /api/v1/payments/{id}` | Sin cambios | Campos nuevos `approvable` y `approvable_reason` (sección 8, decisión pendiente §4.8/D4). `approvable_reason`: `PAYMENT_NOT_PENDING`, `QUOTE_NOT_CONVERTIBLE` o `ADVANCE_ALREADY_VERIFIED`. |
 
 ## 5. Evento `payment.attention_required`
 
@@ -133,6 +134,18 @@ Un test verifica que el peor turno quepa en el trabajo y que el cerrojo dure al 
 
 ## 8. Pendientes
 
+- **Decisión pendiente del equipo: §4.8 frente a D4.** La spec se contradice:
+  - §4.8 pide aceptar un pago que Mercado Pago aprobó dentro de la vigencia del link, aunque se detecte después de vencer la cotización.
+  - D4 dice que una cotización `EXPIRED` no vuelve a `CONVERTED`.
+
+  El código aplica D4: ese pago queda en revisión (`LATE_APPROVAL`) y aprobarlo siempre falla, igual que el de una cotización `CANCELLED` u otra que ya no admite el evento (`MISMATCH`). La única salida es devolverlo, lo que roza el antiobjetivo de devolver como camino normal. Pasa solo si el pago se detecta después del margen del cron (sin webhook y sin "ya pagué").
+
+  Solución mínima aplicada, sin elegir entre las dos (revisión del PR #64, punto 4):
+  - `GET /payments` y `GET /payments/{id}` devuelven `approvable` y `approvable_reason`. Es `false` con `QUOTE_NOT_CONVERTIBLE` cuando la cotización no está `PAYMENT_STARTED` y no tiene evento; también con `ADVANCE_ALREADY_VERIFIED` o `PAYMENT_NOT_PENDING`, cuando aprobar fallaría por otra razón.
+  - Si igual se aprueba, verificar o aprobar el sobrecupo responde `409 quote-not-convertible`, con un mensaje que dice que corresponde devolver el pago.
+  - La devolución sigue igual: `REJECT` en `approve-simultaneous` lo deja en `REFUND_PENDING` y `PATCH /payments/{id}/refund` lo marca `REFUNDED`.
+
+  Si el equipo elige §4.8, habría que permitir `EXPIRED` → `CONVERTED` solo para un pago con `date_approved` dentro de la vigencia del link (y revisar D4 y RN-09). Si elige D4, la spec debe cambiar §4.8.
 - **Casos que solo llegan por SSE.** El indicador persistente (`?attention=true`) cubre los pagos en `PENDING_VERIFICATION`, `REQUIRES_MANUAL_APPROVAL` y `REFUND_PENDING`. No quedan en ningún indicador, si nadie estaba conectado:
   - `CONTRACT_FAILED`: el pago ya está `VERIFIED`.
   - `PAYMENT_NOT_FOUND`, `LINK_FAILED` y `LINK_TOO_SHORT`: no hay un pago.
@@ -145,6 +158,7 @@ Un test verifica que el peor turno quepa en el trabajo y que el cerrojo dure al 
   - Suscriptor del evento `payment.attention_required` e insignia o filtro "pendiente de validar" con `?attention=true`.
   - Quitar el campo "ID del evento" en `panel-sobrecupo/payments.tsx` y `VerifyPaymentModal.tsx`.
   - Pedir `resolution_note` al aprobar un pago en conflicto y mostrar el `409`.
+  - Ofrecer «Aprobar» solo si `approvable` es `true`; con `QUOTE_NOT_CONVERTIBLE`, ofrecer la devolución y mostrar el `409 quote-not-convertible`.
   - Acción «Marcar como duplicado» (`status: "DUPLICATE"`) en `VerifyPaymentModal.tsx` y mensaje para el `409 advance-already-verified` (C12).
   - `MERCADO_PAGO` en `PaymentMethod`, `PAYMENT_METHODS` y `PAYMENT_METHOD_LABELS`.
   - Mostrar `mp_payment_id`, `mp_date_approved` y `manual_review_reason` en lugar de la imagen.

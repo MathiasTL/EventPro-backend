@@ -7,6 +7,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.application.dtos.payment_dto import ApprovalBlocker
 from app.domain.entities.payment import (
     ManualReviewReason,
     PaymentAuditStatus,
@@ -56,6 +57,21 @@ class PaymentReadResponse(BaseModel):
     )
     mp_date_approved: datetime | None = Field(
         default=None, description="Fecha en que Mercado Pago aprobó el pago."
+    )
+    approvable: bool = Field(
+        default=False,
+        description=(
+            "True si el panel puede ofrecer «Aprobar». False si aprobar siempre fallaría; "
+            "el motivo está en approvable_reason."
+        ),
+    )
+    approvable_reason: ApprovalBlocker | None = Field(
+        default=None,
+        description=(
+            "PAYMENT_NOT_PENDING (no es un adelanto pendiente), QUOTE_NOT_CONVERTIBLE (la "
+            "cotización ya no admite el evento: corresponde devolver el pago) o "
+            "ADVANCE_ALREADY_VERIFIED (la cotización ya tiene otro adelanto verificado)."
+        ),
     )
     manual_review_reason: ManualReviewReason | None = Field(
         default=None,

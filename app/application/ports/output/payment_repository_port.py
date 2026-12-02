@@ -1,9 +1,9 @@
-from collections.abc import Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import Protocol
 from uuid import UUID
 
-from app.application.dtos.payment_dto import PaymentFilters
+from app.application.dtos.payment_dto import PaymentFilters, QuoteApprovalFacts
 from app.domain.entities.payment import Payment
 
 
@@ -28,6 +28,11 @@ class IPaymentRepositoryPort(Protocol):
 
     async def get_by_mp_payment_id(self, mp_payment_id: str) -> Payment | None:
         """Pago registrado con ese id de Mercado Pago, si existe."""
+
+    async def quote_approval_facts(
+        self, quote_ids: Iterable[UUID]
+    ) -> Mapping[UUID, QuoteApprovalFacts]:
+        """Estado, evento y adelanto verificado de cada cotización (si existe), en una consulta."""
 
     async def lacks_contract(self, event_id: UUID) -> bool:
         """El evento espera la firma y no tiene contrato emitido (``ISSUED`` o ``SIGNED``).

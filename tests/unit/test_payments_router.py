@@ -1,13 +1,14 @@
 from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
+from typing import Any
 from uuid import UUID, uuid4
 
 import httpx
 import pytest
 from fastapi import FastAPI
 
-from app.application.dtos.payment_dto import PaymentFilters
+from app.application.dtos.payment_dto import PaymentFilters, QuoteApprovalFacts
 from app.application.use_cases.payment.audit_payment import AuditPaymentUseCase
 from app.application.use_cases.payment.get_payment import GetPaymentUseCase
 from app.application.use_cases.payment.get_payment_evidence import GetPaymentEvidenceUseCase
@@ -28,6 +29,7 @@ from app.domain.entities.payment import (
     PaymentMethod,
     PaymentValidationStatus,
 )
+from app.domain.entities.quote import QuoteStatus
 from app.domain.value_objects.money import Money
 from app.domain.value_objects.role import Role
 from app.infrastructure.di import containers
@@ -59,6 +61,24 @@ class FakePaymentRepository:
 
     async def count_for_payment(self, filters: PaymentFilters) -> int:
         return len(self._items)
+
+    async def quote_approval_facts(self, quote_ids: Any) -> dict[UUID, QuoteApprovalFacts]:
+        """Cotizaciones siempre en PAYMENT_STARTED y sin evento; el adelanto verificado, si hay."""
+
+        facts = {}
+        for quote_id in set(quote_ids):
+            verified = next(
+                (
+                    item.id
+                    for item in self._items.values()
+                    if item.quote_id == quote_id
+                    and item.concept is PaymentConcept.ADVANCE
+                    and item.validation_status is PaymentValidationStatus.VERIFIED
+                ),
+                None,
+            )
+            facts[quote_id] = QuoteApprovalFacts(QuoteStatus.PAYMENT_STARTED, False, verified)
+        return facts
 
     async def find_active_advance(self, quote_id: UUID) -> Payment | None:
         for item in self._items.values():

@@ -4,13 +4,27 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, time
 
-from app.domain.exceptions.resource_exceptions import DomainError, ResourceNotFoundError
+from app.domain.exceptions.resource_exceptions import (
+    DomainError,
+    ResourceInUseError,
+    ResourceNotFoundError,
+)
 
 
 class InvalidQuoteStateError(DomainError):
     """La transición solicitada no es válida desde el estado actual de la cotización."""
 
     code = "invalid-quote-state"
+
+
+class QuoteNotConvertibleError(ResourceInUseError):
+    """La cotización ya no admite crear el evento al aprobar su adelanto: hay que devolverlo.
+
+    Pasa con una cotización vencida, cancelada o en otro estado distinto de ``PAYMENT_STARTED``
+    sin evento (punto 4 de la revisión del PR #64). Las rutas la devuelven como 409.
+    """
+
+    code = "quote-not-convertible"
 
 
 class QuoteExpiredError(DomainError):

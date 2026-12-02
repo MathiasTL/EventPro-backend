@@ -11,11 +11,8 @@ from app.application.ports.output.quote_event_port import (
     QuoteEventResult,
 )
 from app.domain.entities.quote import Quote, QuoteStatus
-from app.domain.exceptions.resource_exceptions import (
-    ResourceInUseError,
-    ResourceNotFoundError,
-    ValidationError,
-)
+from app.domain.exceptions.quote_exceptions import QuoteNotConvertibleError
+from app.domain.exceptions.resource_exceptions import ResourceNotFoundError, ValidationError
 from app.domain.value_objects.time_window import TimeWindow
 
 
@@ -46,9 +43,9 @@ class EnsureQuoteEvent:
             await self._convert(quote)
             return QuoteEventResult(event_id, None)
         if quote.status is not QuoteStatus.PAYMENT_STARTED:
-            raise ResourceInUseError(
-                "La cotización no admite crear el evento porque está "
-                f"{quote.status.value}; indica el evento manualmente"
+            raise QuoteNotConvertibleError(
+                f"La cotización está {quote.status.value} y ya no admite el evento. Corresponde "
+                "devolver el pago: recházalo para dejarlo pendiente de devolución."
             )
         package = await self._catalog.get_package(quote.package_id)
         if package is None:

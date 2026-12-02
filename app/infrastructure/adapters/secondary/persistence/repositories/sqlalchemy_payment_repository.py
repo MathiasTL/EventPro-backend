@@ -1,6 +1,6 @@
 """Repositorio de pagos con SQLAlchemy sobre PostgreSQL."""
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 from uuid import UUID
@@ -10,13 +10,18 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.application.dtos.payment_dto import ATTENTION_STATUSES, PaymentFilters
+from app.application.dtos.payment_dto import (
+    ATTENTION_STATUSES,
+    PaymentFilters,
+    QuoteApprovalFacts,
+)
 from app.domain.entities.payment import (
     Payment,
     PaymentConcept,
     PaymentMethod,
     PaymentValidationStatus,
 )
+from app.domain.entities.quote import QuoteStatus
 from app.domain.exceptions.payment_exceptions import AdvanceAlreadyVerifiedError
 from app.infrastructure.adapters.secondary.persistence.mappers.payment_mapper import (
     payment_to_domain,
@@ -27,6 +32,7 @@ from app.infrastructure.adapters.secondary.persistence.models.contract_model imp
 )
 from app.infrastructure.adapters.secondary.persistence.models.event_model import EventModel
 from app.infrastructure.adapters.secondary.persistence.models.payment_model import PaymentModel
+from app.infrastructure.adapters.secondary.persistence.models.quote_model import QuoteModel
 
 VERIFIED_ADVANCE_INDEX = "uq_payments_verified_advance"
 # Un contrato en estos estados ya se emitió y envió (``issue_for_event`` lo devuelve tal cual).
@@ -171,6 +177,32 @@ class SqlAlchemyPaymentRepository:
         stmt = select(PaymentModel).where(PaymentModel.mp_payment_id == mp_payment_id)
         row = await self._session.scalar(stmt.execution_options(populate_existing=True))
         return payment_to_domain(row) if row is not None else None
+
+    async def quote_approval_facts(
+        self, quote_ids: Iterable[UUID]
+    ) -> Mapping[UUID, QuoteApprovalFacts]:
+        ids = sorted(set(quote_ids))
+        if not ids:
+            return {}
+        has_event = exists().where(EventModel.quote_id == QuoteModel.id)
+        verified = (
+            select(PaymentModel.id)
+            .where(
+                PaymentModel.quote_id == QuoteModel.id,
+                PaymentModel.concept == PaymentConcept.ADVANCE.value,
+                PaymentModel.validation_status == PaymentValidationStatus.VERIFIED.value,
+            )
+            .limit(1)
+            .scalar_subquery()
+        )
+        rows = await self._session.execute(
+            select(QuoteModel.id, QuoteModel.status, has_event, verified).where(
+                QuoteModel.id.in_(ids)
+            )
+        )
+        return {
+            row[0]: QuoteApprovalFacts(QuoteStatus(row[1]), bool(row[2]), row[3]) for row in rows
+        }
 
     async def lacks_contract(self, event_id: UUID) -> bool:
         return bool(await self._session.scalar(select(_awaiting_contract(event_id))))

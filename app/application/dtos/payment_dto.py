@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
+from enum import StrEnum
 from uuid import UUID
 
 from app.domain.entities.payment import (
@@ -13,6 +14,27 @@ from app.domain.entities.payment import (
     PaymentMethod,
     PaymentValidationStatus,
 )
+from app.domain.entities.quote import QuoteStatus
+
+
+class ApprovalBlocker(StrEnum):
+    """Por qué aprobar el adelanto desde el panel siempre fallaría (``approvable_reason``)."""
+
+    # No es un adelanto pendiente de verificar o de aprobación manual.
+    PAYMENT_NOT_PENDING = "PAYMENT_NOT_PENDING"
+    # La cotización ya no admite crear el evento (409 quote-not-convertible): hay que devolverlo.
+    QUOTE_NOT_CONVERTIBLE = "QUOTE_NOT_CONVERTIBLE"
+    # La cotización ya tiene otro adelanto verificado (409 advance-already-verified).
+    ADVANCE_ALREADY_VERIFIED = "ADVANCE_ALREADY_VERIFIED"
+
+
+@dataclass(frozen=True)
+class QuoteApprovalFacts:
+    """Lo que decide si un adelanto de la cotización se puede aprobar."""
+
+    status: QuoteStatus
+    has_event: bool
+    verified_advance_id: UUID | None
 
 
 @dataclass(frozen=True)
@@ -56,9 +78,15 @@ class PaymentReadDTO:
     mp_date_approved: datetime | None = None
     manual_review_reason: ManualReviewReason | None = None
 
+    # Punto 4 de la revisión del PR #64: el panel solo ofrece «Aprobar» si es True.
+    approvable: bool = False
+    approvable_reason: ApprovalBlocker | None = None
+
     @classmethod
-    def from_entity(cls, item: Payment) -> "PaymentReadDTO":
+    def from_entity(cls, item: Payment, *, blocker: ApprovalBlocker | None) -> "PaymentReadDTO":
         return cls(
+            approvable=blocker is None,
+            approvable_reason=blocker,
             payment_id=item.id,
             quote_id=item.quote_id,
             concept=item.concept,

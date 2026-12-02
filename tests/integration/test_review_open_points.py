@@ -1,8 +1,8 @@
 """Puntos de la revisión del PR #64 sobre PostgreSQL y Redis reales.
 
-Los puntos 4 y 5 siguen sin corregir: ``xfail(strict=True)`` confirma el problema y, al
-corregirlo, obligará a quitar la marca. El punto 3 ya está corregido y se prueba con el cron
-real. Ver ``tests/application/test_review_open_points.py`` para el resto.
+El punto 5 sigue sin corregir: ``xfail(strict=True)`` confirma el problema y, al corregirlo,
+obligará a quitar la marca. Los puntos 3 (con el cron real) y 4 ya están corregidos. Ver
+``tests/application/test_review_open_points.py`` para el resto.
 """
 
 import asyncio
@@ -37,42 +37,96 @@ scenario = scenario_fixture
 pytestmark = pytest.mark.integration
 
 
-# --- 4. Pagos de cotizaciones vencidas o canceladas en el panel -------------------------------
+# --- 4. Pagos de cotizaciones vencidas o canceladas (corregido) --------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Punto 4: el pago queda en REQUIRES_MANUAL_APPROVAL y en ?attention=true, pero "
-    "aprobarlo siempre responde 409: EnsureQuoteEvent exige PAYMENT_STARTED y D4 impide reabrir la "
-    "cotización. Solo se puede rechazar (devolver).",
-)
 @pytest.mark.parametrize(
     ("quote_status", "reason"),
     [("EXPIRED", ManualReviewReason.LATE_APPROVAL), ("CANCELLED", ManualReviewReason.MISMATCH)],
 )
-async def test_4_a_payment_listed_for_review_can_be_approved(
+async def test_4_a_payment_whose_quote_no_longer_admits_the_event_is_refunded(
     scenario: Any, quote_status: str, reason: ManualReviewReason
 ) -> None:
     client, _, _, headers, _ = scenario
+    staff = headers["ENCARGADO"]
     quote_id = await _quote(scenario, status=quote_status)
     gateway = FakePaymentGatewayAdapter()
     outcome = await _use_case(gateway).execute(await _approved(scenario, gateway, quote_id))
     assert outcome.status is ProcessStatus.MANUAL_REVIEW
     assert outcome.review_reason is reason
+
     listed = await client.get(
         "/api/v1/payments",
         params={"attention": "true", "quote_id": str(quote_id)},
-        headers=headers["ENCARGADO"],
+        headers=staff,
     )
-    assert [item["payment_id"] for item in listed.json()["items"]] == [str(outcome.payment_id)]
+    (item,) = listed.json()["items"]
+    assert item["payment_id"] == str(outcome.payment_id)
+    assert item["approvable"] is False
+    assert item["approvable_reason"] == "QUOTE_NOT_CONVERTIBLE"
+    detail = await client.get(f"/api/v1/payments/{outcome.payment_id}", headers=staff)
+    assert detail.json()["approvable_reason"] == "QUOTE_NOT_CONVERTIBLE"
 
+    path = f"/api/v1/overrides/payments/{outcome.payment_id}/approve-simultaneous"
     approved = await client.post(
-        f"/api/v1/overrides/payments/{outcome.payment_id}/approve-simultaneous",
+        path,
         json={"action": "APPROVE", "notes": "Revisado", "resolution_note": "Acordado"},
+        headers=staff,
+    )
+    assert approved.status_code == 409, approved.text
+    assert approved.json()["type"].endswith("/quote-not-convertible")
+    assert quote_status in approved.json()["detail"]
+    assert "devolver el pago" in approved.json()["detail"]
+    assert await _scalar(scenario, "SELECT count(*) FROM events WHERE quote_id=:q", q=quote_id) == 0
+
+    # La devolución sigue funcionando: rechazar lo deja pendiente y luego se confirma.
+    rejected = await client.post(
+        path, json={"action": "REJECT", "notes": "Cotización cerrada"}, headers=staff
+    )
+    assert rejected.status_code == 200, rejected.text
+    assert rejected.json()["validation_status"] == "REFUND_PENDING"
+    refunded = await client.patch(
+        f"/api/v1/payments/{outcome.payment_id}/refund",
+        json={"refund_method": "YAPE"},
+        headers=staff,
+    )
+    assert refunded.status_code == 200, refunded.text
+    assert refunded.json()["validation_status"] == "REFUNDED"
+    final = await client.get(f"/api/v1/payments/{outcome.payment_id}", headers=staff)
+    assert final.json()["approvable_reason"] == "PAYMENT_NOT_PENDING"
+
+
+async def test_4_verifying_a_receipt_of_a_cancelled_quote_is_quote_not_convertible(
+    scenario: Any,
+) -> None:
+    client, _, _, headers, _ = scenario
+    quote_id, yape_id = await _yape_quote(scenario)
+    async with scenario[1]() as session:
+        await session.execute(
+            text("UPDATE quotes SET status='CANCELLED' WHERE id=:q"), {"q": quote_id}
+        )
+        await session.commit()
+
+    detail = await client.get(f"/api/v1/payments/{yape_id}", headers=headers["ENCARGADO"])
+    verified = await client.patch(
+        f"/api/v1/payments/{yape_id}/verify",
+        json={"status": "VERIFIED"},
         headers=headers["ENCARGADO"],
     )
 
-    assert approved.status_code == 200, approved.text
+    assert detail.json()["approvable"] is False
+    assert verified.status_code == 409, verified.text
+    assert verified.json()["type"].endswith("/quote-not-convertible")
+
+
+async def test_4_a_payment_of_a_quote_awaiting_payment_is_approvable(scenario: Any) -> None:
+    client, _, _, headers, _ = scenario
+    _, yape_id = await _yape_quote(scenario)
+
+    detail = await client.get(f"/api/v1/payments/{yape_id}", headers=headers["ENCARGADO"])
+
+    assert detail.json()["approvable"] is True
+    assert detail.json()["approvable_reason"] is None
 
 
 # --- 5. Rechazo del comprobante -----------------------------------------------------------------
