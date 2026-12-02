@@ -9,6 +9,9 @@ cliente siga desde ahí:
   anota en su historial.
 - ``MANUAL_REVIEW``: el motor de menús pasa a ``PAYMENT_IN_REVIEW``; el bot no deriva (4.5).
 - Links anulados por conflicto (4.4): el aviso de que el horario ya no está, con opciones.
+- Comprobante rechazado (§4.3.6): la sesión vuelve a esperar el pago (``AWAITING_PAYMENT`` si el
+  link sigue vigente, ``PAID`` si no) para pagar de nuevo o enviar otro comprobante. El mensaje al
+  cliente lo encola el rechazo en su propia transacción.
 
 Con ``PAYMENT_ATTENTION_HANDOFF`` en true, un pago que necesita al encargado (en revisión por
 sobrecupo, conflicto o discrepancia, duplicado, o aprobado sin contrato) deriva la conversación
@@ -105,6 +108,14 @@ class BotPaymentNotifier:
         for quote_id in quote_ids:
             await self._safely(quote_id, self._voided_notice, None)
 
+    async def notify_receipt_rejected(
+        self, quote_id: UUID, *, link_active: bool, note: str
+    ) -> None:
+        async def reopen(target: _Target, quote: UUID, outcome: ProcessOutcome | None) -> None:
+            await self._reopen_payment(target, quote, link_active=link_active, note=note)
+
+        await self._safely(quote_id, reopen, None)
+
     async def _safely(
         self, quote_id: UUID, action: _Action, outcome: ProcessOutcome | None
     ) -> None:
@@ -187,6 +198,34 @@ class BotPaymentNotifier:
                 summary=summary,
             )
         log.info("payment_handoff_requested")
+
+    async def _reopen_payment(
+        self, target: _Target, quote_id: UUID, *, link_active: bool, note: str
+    ) -> None:
+        stored = await self._sessions.get(target.conversation_id)
+        if stored is None:
+            return
+        menu = BotSession.from_dict(dict(stored))
+        if menu is not None:
+            if menu.quote_id != str(quote_id):
+                return
+            menu.step = BotStep.AWAITING_PAYMENT if link_active else BotStep.PAID
+            menu.options, menu.payment_checks, menu.link_voided = [], 0, False
+            await self._sessions.save(target.conversation_id, menu.to_dict())
+        else:
+            agent = AgentSession.from_dict(stored)
+            if agent is None or agent.quote_id != str(quote_id):
+                return
+            agent.payment_state = None
+            agent.payment_started = True
+            agent.payment_checks = 0
+            agent.history = trim_history([*agent.history, LlmMessage(LlmRole.ASSISTANT, note)])
+            await self._sessions.save(target.conversation_id, agent.to_dict())
+        get_logger("bot").info(
+            "payment_receipt_rejected_session_reopened",
+            conversation_id=target.conversation_id,
+            link_active=link_active,
+        )
 
     async def _voided_notice(
         self, target: _Target, quote_id: UUID, outcome: ProcessOutcome | None

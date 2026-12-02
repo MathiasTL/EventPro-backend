@@ -582,14 +582,20 @@ def build_mercado_pago_transaction(session: AsyncSession) -> MercadoPagoTransact
         availability=availability,
         catalog=catalog,
         # La respuesta al cliente se encola con el pago, en la misma transacción (4.9).
-        client_messages=QuoteClientMessages(
-            sqlalchemy_conversation_link_repository.SqlAlchemyConversationLinkRepository(session),
-            sqlalchemy_client_repository.SqlAlchemyClientRepository(session),
-            EnqueueMessage(
-                sqlalchemy_outbox_repository.SqlAlchemyOutboxRepository(session),
-                get_clock_port(),
-                max_attempts=get_settings().outbox_max_attempts,
-            ),
+        client_messages=_quote_client_messages(session),
+    )
+
+
+def _quote_client_messages(session: AsyncSession) -> QuoteClientMessages:
+    """Mensajes al cliente de una cotización en el outbox, con la sesión del llamador."""
+
+    return QuoteClientMessages(
+        sqlalchemy_conversation_link_repository.SqlAlchemyConversationLinkRepository(session),
+        sqlalchemy_client_repository.SqlAlchemyClientRepository(session),
+        EnqueueMessage(
+            sqlalchemy_outbox_repository.SqlAlchemyOutboxRepository(session),
+            get_clock_port(),
+            max_attempts=get_settings().outbox_max_attempts,
         ),
     )
 
@@ -1102,6 +1108,11 @@ def get_verify_payment_use_case(
             get_catalog_read_port(session),
             availability,
         ),
+        # §4.3.6: el aviso del rechazo va al outbox en la misma transacción.
+        client_messages=_quote_client_messages(session),
+        payment_links=SqlAlchemyPaymentLinkRepository(session),
+        notifier=get_payment_notifier(),
+        clock=get_clock_port(),
     )
 
 

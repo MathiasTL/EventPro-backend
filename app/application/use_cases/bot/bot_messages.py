@@ -259,6 +259,28 @@ def payment_link_message(*, advance: Decimal, checkout_url: str, expires_at: dat
     )
 
 
+def receipt_rejected(
+    reason: str, *, checkout_url: str | None = None, expires_at: datetime | None = None
+) -> str:
+    """Comprobante rechazado (§4.3.6): el motivo y, si el link sigue vigente, el link."""
+
+    lines = [f"❌ No pudimos validar tu comprobante. Motivo: {reason.strip()}", ""]
+    if checkout_url and expires_at:
+        lines += [
+            "💳 Puedes pagar el adelanto con este link de Mercado Pago:",
+            checkout_url,
+            f"⏳ El link vence el {format_moment(expires_at)} (hora de Lima).",
+            "",
+            "🧾 Si pagaste por Yape o transferencia, envía aquí otro comprobante.",
+        ]
+    else:
+        lines.append(
+            "🧾 Si ya pagaste, envía aquí otro comprobante y un encargado lo revisará. "
+            'Escribe "asesor" para hablar con un encargado.'
+        )
+    return "\n".join(lines)
+
+
 def payment_link_reminder(*, checkout_url: str, expires_at: datetime) -> str:
     return "\n".join(
         [
