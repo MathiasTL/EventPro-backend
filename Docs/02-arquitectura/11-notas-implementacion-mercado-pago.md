@@ -2,7 +2,7 @@
 
 ---
 
-Qué se implementó de la [Spec 10](10-spec-e1-link-pago-mercado-pago.md) en la rama `feat/e5-mercado-pago-link`, en qué se apartó del texto y qué falta. Sirve para actualizar la spec y los documentos que cambia (sección 10) cuando se fusione `docs/e1-mercado-pago-spec`. La arquitectura está resumida en [02-backend-arquitectura-hexagonal.md §3.6](02-backend-arquitectura-hexagonal.md#36-link-de-pago-con-mercado-pago-spec-10) y la demo en [07-guia-demo-mercado-pago.md](../05-operaciones/07-guia-demo-mercado-pago.md).
+Qué se implementó de la [Spec 10](10-spec-e1-link-pago-mercado-pago.md) en la rama `feat/e5-mercado-pago-link` (PR #64), en qué se apartó del texto y qué falta. La spec y los documentos que cambia ya describen el código (sección 10). La arquitectura está resumida en [02-backend-arquitectura-hexagonal.md §3.6](02-backend-arquitectura-hexagonal.md#36-link-de-pago-con-mercado-pago-spec-10) y la demo en [07-guia-demo-mercado-pago.md](../05-operaciones/07-guia-demo-mercado-pago.md).
 
 ## 1. Contradicciones entre la spec y el código
 
@@ -162,63 +162,40 @@ Un test verifica que el peor turno quepa en el trabajo y que el cerrojo dure al 
   Cubrirlos exige guardarlos en algún lado; §9.1 pide no crear una tabla nueva. **Decisión pendiente del equipo.**
 - **Plantilla `pago_aprobado` de WhatsApp.** Fuera de la ventana de 24 h el aviso del outbox se rechaza como cualquier texto. La plantilla enviada a revisión el 2026-11-11 (§11) sigue sin aprobación confirmada y el aviso aún no la usa.
 - **Aviso de link anulado.** Al cliente cuyo link se anula por conflicto se le avisa después del commit, de mejor esfuerzo; no va en la transacción del pago.
-- **Frontend (otro repositorio):**
-  - Suscriptor del evento `payment.attention_required` e insignia o filtro "pendiente de validar" con `?attention=true`.
-  - Quitar el campo "ID del evento" en `panel-sobrecupo/payments.tsx` y `VerifyPaymentModal.tsx`.
-  - Pedir `resolution_note` al aprobar un pago en conflicto y mostrar el `409`.
-  - Ofrecer «Aprobar» solo si `approvable` es `true`; con `QUOTE_NOT_CONVERTIBLE`, ofrecer la devolución y mostrar el `409 quote-not-convertible`.
+- **Frontend (otro repositorio).** El backend ya expone todo lo siguiente; falta el panel:
+  - Suscriptor del evento SSE `payment.attention_required` e insignia o filtro "pendiente de validar" con `GET /payments?attention=true`.
+  - Pedir `resolution_note` al aprobar un pago en conflicto y mostrar el `409 slot-still-in-conflict`.
+  - Ofrecer «Aprobar» solo si `approvable` es `true`; con `QUOTE_NOT_CONVERTIBLE`, ofrecer la devolución y mostrar el `409 quote-not-convertible`; con `ADVANCE_ALREADY_VERIFIED`, ofrecer «Marcar como duplicado».
   - Acción «Marcar como duplicado» (`status: "DUPLICATE"`) en `VerifyPaymentModal.tsx` y mensaje para el `409 advance-already-verified` (C12).
+  - Devolución: `refund_method` es opcional (si no se envía, se usa el medio del pago) y admite `MERCADO_PAGO`; el panel puede dejar de exigirlo.
+  - Quitar el campo "ID del evento" en `panel-sobrecupo/payments.tsx` y `VerifyPaymentModal.tsx`.
   - `MERCADO_PAGO` en `PaymentMethod`, `PAYMENT_METHODS` y `PAYMENT_METHOD_LABELS`.
   - Mostrar `mp_payment_id`, `mp_date_approved` y `manual_review_reason` en lugar de la imagen.
+  - **Después:** con el suscriptor y el indicador en producción, poner `PAYMENT_ATTENTION_HANDOFF=false` para que los avisos de pago dejen de derivar la conversación (sección 7).
 - **Por comprobar en la demo:** `X-Idempotency-Key` al crear la preferencia e `init_point` frente a `sandbox_init_point` ([guía de la demo, sección 6](../05-operaciones/07-guia-demo-mercado-pago.md#6-pendientes-de-comprobar-en-la-demo)).
 
 ## 9. Resultados de la demo
 
 Completar tras la demo: idempotencia de la preferencia, link de prueba (`init_point` o `sandbox_init_point`) y rechazo de pagos sobre un link vencido (§11).
 
-## 10. Qué cambiar al fusionar la spec
+## 10. Documentos actualizados
 
-La rama `docs/e1-mercado-pago-spec` ya actualiza estos seis documentos y deja varios puntos "a definir por el constructor". Lo que sigue es lo que falta sobre esa versión.
+La Spec 10 y los documentos del PR #44 ya están en develop. En este PR se actualizaron para describir el código; la revisión del PR #64 (punto 9) lo comprueba con `tests/application/test_review_open_points.py`.
 
-**`01-requisitos/01-vision-alcance-y-actores.md`**
-- Sin cambios pendientes: §3.1 y §3.2 ya describen el link y quitan Mercado Pago de "Fuera del alcance".
+**Hecho en este PR**
 
-**`01-requisitos/04-reglas-de-negocio-y-control.md`**
-- RN-09.3: con link, el resumen y el link salen en dos mensajes y no hay botón «Pagar adelanto». El camino manual se pide escribiendo "Yape" o "transferencia", como indica el mensaje del link (§4.3). El botón solo aparece cuando no hay credenciales.
-- Protección del cron: agregar que se mantiene la guarda de pagos en revisión (`PENDING_VERIFICATION` y `REQUIRES_MANUAL_APPROVAL`), además del margen (C8).
-- Sobrecupo pagado con link (punto 7) y punto 5: agregar la regla C6 para aprobar un pago en conflicto (sección 2).
-- Agregar que los avisos de pago no derivan la conversación; solo la insistencia o el pedido del cliente (sección 7).
+| Documento | Cambio |
+| :--- | :--- |
+| `01-requisitos/01-vision-alcance-y-actores.md` | §3.1 describe el link en un mensaje propio, la confirmación consultando el pago, los casos que van al encargado y el camino solo manual sin credenciales. Actor nuevo: Mercado Pago. El cliente puede pagar con el link y el encargado valida, rechaza o devuelve adelantos. |
+| `01-requisitos/04-reglas-de-negocio-y-control.md` | RN-09.3: resumen y link en dos mensajes, sin botón «Pagar adelanto»; el camino manual se pide escribiendo "Yape" o "transferencia"; el botón queda solo sin credenciales. RN-09.4 y PC-11 hablan del camino manual. Se agregan la guarda de pagos en revisión del cron (C8), la decisión pendiente §4.8/D4, el cobro de un link anulado, la confirmación por tres vías y "ya pagué", el aviso al rechazar y RN-04.8 y RN-04.9 (C6 y C12). RN-10.5 y PC-13 describen `PAYMENT_ATTENTION_HANDOFF`. La transición `SENT` → `PAYMENT_STARTED` incluye el envío del link. |
+| `03-datos/02-diccionario-de-datos.md` | Tabla `quote_payment_links` (sección 2.24, con `last_polled_at`); `quotes` no tiene columnas nuevas. En `payments`: tipos reales de `mp_payment_id`, `mp_date_approved` y `manual_review_reason`, los cinco CHECK, `evidence_path` nulo e índice `uq_payments_verified_advance`. Acción `MP_PAYMENT_VERIFIED`. Sin "Por definir". |
+| `04-api/01-especificacion-endpoints-rest.md` | `POST /webhooks/mercado-pago` con firma, ventana, deduplicación, límite y respuestas `200`, `401`, `429` y `503`; orden de idempotencia corregido (candado antes de insertar). `GET /payments?attention=true`, campos de Mercado Pago, `approvable` y `approvable_reason`. En verificar: `DUPLICATE`, `409 advance-already-verified`, `409 quote-not-convertible` y el aviso al cliente al rechazar. En aprobar: `resolution_note`, `409 slot-still-in-conflict` y la revalidación según el motivo. `refund_method` opcional. Evento SSE `payment.attention_required` y tres errores nuevos en el catálogo. |
+| `04-api/02-matriz-rbac-y-seguridad.md` | Ruta del webhook, firma, ventana de 5 minutos, falla cerrada, deduplicación, límite de 120 por minuto (contado antes de la firma) y filtro `attention=true`. |
+| `02-arquitectura/10-spec-e1-link-pago-mercado-pago.md` | Estado de implementación. Sección 12: C1 a C12 resueltas, decisión C6, `PAYMENT_ATTENTION_HANDOFF` y la decisión pendiente §4.8/D4. §4.9 con el orden real, §10 con lo elegido y notas de implementación en §4.2, §4.3, §4.5 y §8. |
 
-**`02-arquitectura/08-spec-e1-contrato-cotizacion.md`**
-- Sin cambios pendientes: §6, pregunta 1, ya figura como resuelta por D4.
+**Queda pendiente**
 
-**`03-datos/02-diccionario-de-datos.md`**
-- Reemplazar la fila "Preferencia y link de pago de Mercado Pago (por definir)" de `quotes` por la tabla `quote_payment_links` (sección 3); `quotes` no tiene columnas nuevas.
-- `payment_method`: el CHECK también incluye `UNSPECIFIED`, que agregó la 0011 (C4).
-- `mp_payment_id`: tipo `VARCHAR(32)`, índice único `uq_payments_mp_payment_id`.
-- Agregar `mp_date_approved` y `manual_review_reason`, con los cinco CHECK de la sección 3 en lugar de "la forma exacta la define el constructor".
-- Acción de auditoría `MP_PAYMENT_VERIFIED`.
-- Índice único parcial `uq_payments_verified_advance`: a lo sumo un adelanto `VERIFIED` por cotización (C12).
-
-**`04-api/01-especificacion-endpoints-rest.md`**
-- Notificaciones: ruta `POST /api/v1/webhooks/mercado-pago`.
-  - Respuestas `200` (`RECEIVED` o `IGNORED`), `401` y `503`.
-  - Deduplicación por `x-request-id` durante 48 h y límite de 120 solicitudes por minuto.
-  - Corregir el orden del punto "Idempotencia": primero se toma el candado de la cotización y después se inserta el pago, para que dos procesos del mismo pago se serialicen.
-- Consulta de pendientes: es `GET /payments?attention=true`, con `PENDING_VERIFICATION`, `REQUIRES_MANUAL_APPROVAL` y `REFUND_PENDING`, y `manual_review_reason` en la respuesta. El aviso "dijo que pagó y no hay pago" no es un pago y no aparece en esta lista; llega solo por SSE (sección 8).
-- Contratos de pago:
-  - `approve-simultaneous` devuelve el evento en `event_created_id`; `verify` lo devuelve en `event_id`.
-  - Agregar `resolution_note` y `409 slot-still-in-conflict` (C6).
-  - Agregar `409 advance-already-verified` a verificar, aprobar y confirmar la reserva manual, y `status: "DUPLICATE"` en verificar (C12).
-- Pagos `MERCADO_PAGO`: los campos son `mp_payment_id`, `mp_date_approved` y `manual_review_reason`; `GET /payments/{id}/evidence` responde `404`.
-- Agregar el evento SSE `payment.attention_required` y sus motivos (sección 5) al contrato del stream.
-
-**`04-api/02-matriz-rbac-y-seguridad.md`**
-- Reemplazar "ruta a definir por el constructor" por `POST /api/v1/webhooks/mercado-pago` y `GET /payments?attention=true`.
-- Seguridad del webhook: agregar la falla cerrada sin clave secreta (`401`), la deduplicación, el límite de solicitudes y que el proxy no registra `X-Signature` en su log.
-
-**En la propia Spec 10**
-- Corregir C1 a C5, C7, C9, C10 y C12 según la sección 1.
-- Registrar la decisión C6 (sección 2).
-- Reflejar los cambios de comportamiento de la sección 7 en §4.2, §4.3, §4.5 y §4.9.
-- Resolver en §10 lo elegido: tabla `quote_payment_links`, ruta del webhook, intervalo de 60 s con margen de 5 min y tiempos de la sección 6, sin reintento de la creación del link.
+- Decisión del equipo sobre §4.8 frente a D4 (sección 8); al tomarla hay que ajustar la Spec 10, RN-09 y, si se elige §4.8, el código.
+- `01-requisitos/02-requerimientos-funcionales.md` y `05-historias-de-usuario.md` aún describen el botón «Pagar adelanto» como única vía; no estaban en el alcance de este cambio.
+- `03-datos/01-diagrama-entidad-relacion.md` no tiene `quote_payment_links` ni las columnas nuevas de `payments`, aunque el diccionario pide mantenerlos sincronizados.
+- `02-arquitectura/08-spec-e1-contrato-cotizacion.md`: sin cambios pendientes; §6, pregunta 1, ya figura como resuelta por D4.
