@@ -239,7 +239,7 @@ async def refund_payment(
     use_case: Annotated[RefundPaymentUseCase, Depends(containers.get_refund_payment_use_case)],
 ) -> PaymentRefundResponse:
     try:
-        result = await use_case.execute(payment_id)
+        result = await use_case.execute(payment_id, payload.refund_method)
         return PaymentRefundResponse.model_validate(result)
     except ResourceNotFoundError as exc:
         raise ProblemError(404, exc.code, "No encontrado", str(exc)) from exc

@@ -15,7 +15,9 @@ from app.domain.entities.payment import (
     PaymentMethod,
     PaymentValidationStatus,
 )
-from app.infrastructure.adapters.primary.web.schemas.payment_method import StaffPaymentMethod
+from app.infrastructure.adapters.primary.web.schemas.payment_method import (
+    RefundMethod,
+)
 
 ScheduleAmount = Decimal
 
@@ -126,7 +128,14 @@ class PaymentAuditResponse(BaseModel):
 
 
 class PaymentRefundRequest(BaseModel):
-    refund_method: StaffPaymentMethod
+    refund_method: RefundMethod | None = Field(
+        default=None,
+        description=(
+            "Medio por el que se devolvió. Opcional: si no viene, el del pago. Admite "
+            "MERCADO_PAGO (un duplicado del link se devuelve por el mismo medio); nunca "
+            "UNSPECIFIED."
+        ),
+    )
     transaction_reference: str | None = None
     notes: str | None = None
 
@@ -136,3 +145,5 @@ class PaymentRefundResponse(BaseModel):
 
     payment_id: UUID
     validation_status: PaymentValidationStatus
+    # Medio de la devolución: el indicado o, si no vino, el del pago.
+    refund_method: PaymentMethod

@@ -178,3 +178,4 @@ class AuditPaymentDTO:
 class RefundPaymentDTO:
     payment_id: UUID
     validation_status: PaymentValidationStatus
+    refund_method: PaymentMethod

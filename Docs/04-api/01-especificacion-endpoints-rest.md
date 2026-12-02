@@ -776,8 +776,9 @@ El canal de WhatsApp se opera a través de Chatwoot, un gateway de mensajería a
     "notes": "Devuelto al mismo número de Yape del cliente."
   }
   ```
-* **Response `200 OK`:** `{"payment_id": "pay-11a2...", "validation_status": "REFUNDED"}`
-* **Errores:** `409` (`invalid-payment-state`, el pago no está en `REFUND_PENDING`).
+* **`refund_method`:** opcional; si no viene, se usa el medio del pago. Admite `YAPE`, `PLIN`, `BANK_TRANSFER`, `CASH` y también `MERCADO_PAGO` (un duplicado del link se devuelve por el mismo medio). `UNSPECIFIED` responde `422`.
+* **Response `200 OK`:** `{"payment_id": "pay-11a2...", "validation_status": "REFUNDED", "refund_method": "YAPE"}`
+* **Errores:** `409` (`invalid-payment-state`, el pago no está en `REFUND_PENDING`), `422` (`refund_method` inválido).
 
 #### `POST` Notificaciones de Mercado Pago (ruta a definir por el constructor)
 * **Descripción:** Receptor público de las notificaciones de pago de Mercado Pago para el link de pago del adelanto (spec 10, secciones 4.1 y 8). La notificación solo avisa que existe un pago: el cuerpo nunca se toma como prueba de aprobación. El manejador invoca `ProcessMercadoPagoPayment(mp_payment_id)`, que consulta `GET /v1/payments/{id}` en Mercado Pago y valida estado `approved`, `transaction_amount` igual al adelanto de la cotización, `currency_id = PEN`, `external_reference` igual al id de la cotización y `date_approved` dentro de la vigencia del link. Ante cualquier discrepancia el pago pasa a aprobación manual y no se crea evento. El mismo caso de uso lo ejecutan la tarea periódica de consulta y la comprobación «ya pagué» del bot.
@@ -795,7 +796,7 @@ El canal de WhatsApp se opera a través de Chatwoot, un gateway de mensajería a
 * **`PATCH /payments/{id}/verify` y `POST /overrides/payments/{id}/approve-simultaneous`:** no requieren `event_id` en la petición ni en el panel. Al aprobar, el evento se crea a partir de la cotización (origen `WHATSAPP`, en `AWAITING_SIGNATURE`) y se devuelve en `event_created_id`; el contrato lo emite luego `issue_for_event`. El encargado solo aprueba o rechaza.
 * **Pagos con `payment_method = MERCADO_PAGO`:** `GET /payments` y `GET /payments/{id}` admiten ese valor. No tienen imagen de evidencia (`evidence_path` nulo), por lo que `GET /payments/{id}/evidence` no aplica; el detalle debe exponer los datos de Mercado Pago (id de pago, estado, `date_approved`). Un pago aprobado automáticamente tiene `verified_by_user_id` nulo y la auditoría lo registra como acción del sistema. Los nombres exactos de los campos nuevos los define el constructor.
 * **`POST /payments/advance`:** sin cambios; sigue siendo el camino manual (`YAPE`, `PLIN` o `BANK_TRANSFER`).
-* **`PATCH /payments/{id}/refund`:** sin cambios de contrato; también cubre el pago duplicado de Mercado Pago, que queda en `REFUND_PENDING` y se devuelve a mano (spec 10, sección 9.1).
+* **`PATCH /payments/{id}/refund`:** `refund_method` pasa a ser opcional y admite `MERCADO_PAGO`; también cubre el pago duplicado de Mercado Pago, que queda en `REFUND_PENDING` y se devuelve a mano (spec 10, sección 9.1).
 
 ---
 
