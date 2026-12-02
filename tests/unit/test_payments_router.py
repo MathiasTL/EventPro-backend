@@ -426,3 +426,44 @@ async def test_manual_payment_reports_its_evidence(web_app: FastAPI) -> None:
     assert body["mp_payment_id"] is None
     assert body["mp_date_approved"] is None
     assert body["manual_review_reason"] is None
+
+
+async def _refund_mercado_pago_duplicate(web_app: FastAPI, refund_method: str) -> httpx.Response:
+    """Duplicado de Mercado Pago en REFUND_PENDING, devuelto desde el panel (punto 8 del PR #64)."""
+
+    payment = Payment.from_mercado_pago(
+        quote_id=uuid4(),
+        amount=Money(Decimal("12.50")),
+        mp_payment_id="555",
+        mp_date_approved=datetime(2026, 12, 1, 15, 30, tzinfo=UTC),
+    )
+    payment.mark_duplicate()
+    await web_app.state.payment_repository.save(payment)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=web_app), base_url="http://test"
+    ) as client:
+        return await client.patch(
+            f"{PATH}/{payment.id}/refund",
+            headers=authorization(),
+            json={"refund_method": refund_method},
+        )
+
+
+async def test_8_a_mercado_pago_duplicate_is_refunded_with_a_staff_method(web_app: FastAPI) -> None:
+    """Control: con un medio del personal (que el backend ignora) la devolución funciona."""
+
+    response = await _refund_mercado_pago_duplicate(web_app, PaymentMethod.YAPE.value)
+    assert response.status_code == 200, response.text
+    assert response.json()["validation_status"] == "REFUNDED"
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="Punto 8: refund_method usa StaffPaymentMethod, que rechaza MERCADO_PAGO (422) aunque "
+    "el backend no use el valor; un panel que envíe el medio del pago no puede devolverlo.",
+)
+async def test_8_a_mercado_pago_duplicate_is_refunded_with_its_own_method(
+    web_app: FastAPI,
+) -> None:
+    response = await _refund_mercado_pago_duplicate(web_app, PaymentMethod.MERCADO_PAGO.value)
+    assert response.status_code == 200, response.text
