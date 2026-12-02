@@ -7,7 +7,8 @@ válida. No confía en el aviso ni lo interpreta más allá del tipo y el id: de
 Mercado Pago con ``ProcessMercadoPagoPayment``.
 
 Respuestas: 200 ``RECEIVED`` (encolado o duplicado), 200 ``IGNORED`` (otro tipo o sin id de pago
-válido), 401 (firma) y 503 (no se pudo encolar: Mercado Pago reintenta). Los logs no llevan el
+válido), 401 (firma), 429 (límite de solicitudes, que cuenta también las de firma inválida) y 503
+(no se pudo encolar: Mercado Pago reintenta). Los logs no llevan el
 cuerpo, la firma ni el secreto.
 """
 
@@ -71,11 +72,13 @@ def _text(value: object) -> str | None:
 
 
 async def verified_notification(
-    request: Request,
-    settings: Annotated[Settings, Depends(get_settings)],
-    clock: Annotated[IClockPort, Depends(containers.get_clock_port)],
+    request: Request, settings: Settings, clock: IClockPort
 ) -> VerifiedNotification:
-    """Verifica la firma antes de cualquier otro procesamiento."""
+    """Verifica la firma antes de cualquier otro procesamiento.
+
+    Se llama dentro del endpoint y no como dependencia: FastAPI resuelve las dependencias antes
+    de ``@limiter.limit``, así que una firma inválida (401) no contaba para el límite.
+    """
 
     # Los loggers se crean en cada llamada: structlog cachea el primero tras configurarse.
     log = get_logger("mercado_pago_webhook")
@@ -110,12 +113,15 @@ def _ack(status: Literal["RECEIVED", "IGNORED"]) -> JSONResponse:
 @limiter.limit(RATE_LIMIT)
 async def receive_mercado_pago_notification(
     request: Request,
-    notification: Annotated[VerifiedNotification, Depends(verified_notification)],
+    settings: Annotated[Settings, Depends(get_settings)],
+    clock: Annotated[IClockPort, Depends(containers.get_clock_port)],
     use_case: Annotated[
         ReceiveMercadoPagoNotification,
         Depends(containers.get_receive_mercado_pago_notification_use_case),
     ],
 ) -> JSONResponse:
+    # El límite (decorador) ya contó esta solicitud, también si la firma resulta inválida.
+    notification = await verified_notification(request, settings, clock)
     log = get_logger("mercado_pago_webhook")
     if notification.notification_type != PAYMENT_TYPE:
         log.info("mercado_pago_webhook_ignored", reason="not_a_payment")

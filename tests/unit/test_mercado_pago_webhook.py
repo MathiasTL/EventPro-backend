@@ -313,3 +313,28 @@ async def test_the_route_uses_the_real_container_wiring(monkeypatch: pytest.Monk
     assert isinstance(use_case, ReceiveMercadoPagoNotification)
     assert use_case._dedup._prefix == "eventpro:mercadopago:webhook:"  # type: ignore[attr-defined]
     containers.clear_application_caches()
+
+
+async def test_requests_with_an_invalid_signature_count_for_the_rate_limit(
+    harness: Harness,
+) -> None:
+    """Revisión del PR #64: un emisor sin firma válida no puede saltarse el límite."""
+
+    bad = headers(sign="ts=1,v1=00")
+    transport = httpx.ASGITransport(app=harness.app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        rejected = [
+            await client.post(PATH, params={"data.id": PAYMENT_ID}, content=BODY, headers=bad)
+            for _ in range(120)
+        ]
+        over = await client.post(PATH, params={"data.id": PAYMENT_ID}, content=BODY, headers=bad)
+        # El límite también frena después a una notificación firmada desde la misma IP.
+        signed = await client.post(
+            PATH, params={"data.id": PAYMENT_ID, "type": "payment"}, content=BODY, headers=headers()
+        )
+
+    assert {response.status_code for response in rejected} == {401}
+    assert over.status_code == 429
+    assert over.json()["type"].endswith("rate-limit-exceeded")
+    assert signed.status_code == 429
+    assert harness.queue.jobs == []
