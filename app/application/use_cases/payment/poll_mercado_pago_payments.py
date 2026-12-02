@@ -1,8 +1,10 @@
 """Consulta periódica de pagos de los links vigentes (spec 10, 4.2 y 4.8).
 
-Respaldo de las notificaciones (que en modo de prueba no llegan): recorre los links ``ACTIVE``
-con ``expires_at + margen > ahora`` cuya cotización espera el pago (o venció dentro del margen),
-busca en Mercado Pago por ``external_reference`` y procesa cada pago aprobado con
+Respaldo de las notificaciones (que en modo de prueba no llegan): recorre los links con
+``expires_at + margen > ahora`` cuya cotización espera el pago (o venció dentro del margen),
+también los ``VOIDED``: Mercado Pago puede cobrar antes de aplicar el vencimiento de la
+preferencia anulada, y ese pago queda en revisión (``CONFLICT``) si el horario ya no está. Los
+recorre, busca en Mercado Pago por ``external_reference`` y procesa cada pago aprobado con
 ``ProcessMercadoPagoPayment``, el mismo caso de uso del webhook y de "ya pagué". Cada pago se
 procesa en sus propias transacciones y un error en una cotización no corta el lote. Al cliente
 le responde el notificador, solo si este procesamiento registró el pago.

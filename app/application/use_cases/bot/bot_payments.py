@@ -187,8 +187,8 @@ def waiting_quote(stored: dict[str, Any] | None) -> UUID | None:
         return None
     menu = BotSession.from_dict(dict(stored))
     if menu is not None:
-        waiting = _MENU_ADVANCES[PaymentState.APPROVED]
-        return UUID(menu.quote_id) if menu.quote_id and menu.step in waiting else None
+        waiting = _menu_waits(menu, PaymentState.APPROVED)
+        return UUID(menu.quote_id) if menu.quote_id and waiting else None
     agent = AgentSession.from_dict(stored)
     if agent is None or not agent.quote_id or not agent.payment_started:
         return None
@@ -212,14 +212,14 @@ def apply_payment_state(
         return None
     menu = BotSession.from_dict(dict(stored))
     if menu is not None:
-        if menu.quote_id != str(quote_id) or menu.step not in _MENU_ADVANCES[state]:
+        if menu.quote_id != str(quote_id) or not _menu_waits(menu, state):
             return None
         menu.step = (
             BotStep.PAYMENT_APPROVED
             if state is PaymentState.APPROVED
             else BotStep.PAYMENT_IN_REVIEW
         )
-        menu.options, menu.payment_checks = [], 0
+        menu.options, menu.payment_checks, menu.link_voided = [], 0, False
         return menu.to_dict()
     agent = AgentSession.from_dict(stored)
     if agent is None or agent.quote_id != str(quote_id) or agent.payment_state == state.value:
@@ -233,3 +233,11 @@ def apply_payment_state(
         [*agent.history, LlmMessage(LlmRole.ASSISTANT, note or _STATE_NOTES[state])]
     )
     return agent.to_dict()
+
+
+def _menu_waits(menu: BotSession, state: PaymentState) -> bool:
+    """El menú espera el pago de su cotización, también tras el aviso de link anulado (4.4)."""
+
+    if menu.step is BotStep.ALTERNATIVES:
+        return menu.link_voided
+    return menu.step in _MENU_ADVANCES[state]

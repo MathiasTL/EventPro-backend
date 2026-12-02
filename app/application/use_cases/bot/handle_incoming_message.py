@@ -729,6 +729,7 @@ class HandleIncomingMessage:
         session.quote_id = str(quote.quote_id)
         session.quote_expires_at = quote.expires_at.isoformat()
         session.payment_link_url = session.payment_link_expires_at = None
+        session.link_voided = False
         session.payment_checks = 0
         summary = texts.quote_summary(session, quote)
         result = await payments.create_link(turn.tx, quote.quote_id)
@@ -775,6 +776,9 @@ class HandleIncomingMessage:
 
     async def _on_alternatives(self, turn: _Turn) -> str:
         session = turn.session
+        if session.link_voided and session.quote_id and says_already_paid(turn.normalized):
+            # 4.4: Mercado Pago pudo cobrar el link antes de que se aplicara su anulación.
+            return await self._check_payment(turn, renew=False)
         option = _require(pick_option(turn.normalized, session.options))
         if option.key == "handoff":
             raise _HandoffChosen
@@ -856,6 +860,9 @@ class HandleIncomingMessage:
                 payments.PAYMENT_NOT_FOUND_NOTE,
             )
             return ""
+        if session.step is BotStep.ALTERNATIVES:
+            # Tras un link anulado el cliente sigue eligiendo otra fecha o un encargado.
+            return f"{texts.PAYMENT_NOT_REFLECTED}\n\n{texts.menu(session.options)}"
         return texts.PAYMENT_NOT_REFLECTED
 
     async def _renew_quote(self, turn: _Turn) -> str:

@@ -70,6 +70,9 @@ class BotSession:
     payment_link_expires_at: str | None = None
     # Veces seguidas que el cliente dijo "ya pagué" sin que se encontrara el pago.
     payment_checks: int = 0
+    # El link de ``quote_id`` se anuló por conflicto (4.4): "ya pagué" aún consulta el pago,
+    # porque Mercado Pago pudo cobrar antes de aplicarse el vencimiento.
+    link_voided: bool = False
     # Respuestas seguidas que el bot no entendió: dos seguidas derivan a un encargado.
     misses: int = 0
     # Último mensaje ya procesado: un reintento del trabajo no responde dos veces.

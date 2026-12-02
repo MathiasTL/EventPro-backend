@@ -201,6 +201,8 @@ class BotPaymentNotifier:
             ]
             menu.step = BotStep.ALTERNATIVES
             menu.payment_link_url = menu.payment_link_expires_at = None
+            menu.link_voided = True
+            menu.payment_checks = 0
             await self._send(
                 target, f"{texts.PAYMENT_LINK_VOIDED_OPTIONS}\n\n{texts.menu(menu.options)}"
             )

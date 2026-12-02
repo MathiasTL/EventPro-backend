@@ -87,7 +87,9 @@ indica brevemente que debe enviar la captura del comprobante por este chat y que
 la validará. No des datos de pago por tu cuenta.
 - Cuando el cliente diga que ya pagó ("ya pagué", "ya transferí", "listo, pagué"), llama a \
 check_payment. La herramienta busca el pago y envía por sí misma la respuesta al cliente: \
-después escribe solo una frase corta, sin repetirla. Nunca confirmes un pago por tu cuenta.
+después escribe solo una frase corta, sin repetirla. Nunca confirmes un pago por tu cuenta. \
+Hazlo también si su link de pago se anuló porque el horario se ocupó: Mercado Pago pudo cobrarlo \
+antes de la anulación.
 - Los comprobantes los registra el sistema, no tú. Si el cliente envía un archivo o una imagen \
 y te llega como un mensaje sin texto, nunca digas que recibiste, guardaste o registraste un \
 comprobante ni que un encargado lo está validando: pregúntale qué necesita y, si quiere pagar, \

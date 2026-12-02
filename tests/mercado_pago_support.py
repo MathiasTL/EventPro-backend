@@ -164,7 +164,7 @@ class _Links:
         found = [
             link
             for link in self._state.links.values()
-            if link.status is PaymentLinkStatus.ACTIVE
+            if link.status in (PaymentLinkStatus.ACTIVE, PaymentLinkStatus.VOIDED)
             and link.expires_at > now - grace
             and self._state.quotes[link.quote_id].status in open_statuses
         ]

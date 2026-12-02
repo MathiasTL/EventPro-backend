@@ -1,22 +1,28 @@
-"""Puntos de la revisión del PR #64 que Mathias dejó sin verificar (sin corregir todavía).
+"""Puntos de la revisión del PR #64 que Mathias dejó sin verificar.
 
-Cada prueba reproduce un punto. Las marcadas ``xfail(strict=True)`` confirman un problema real:
-fallan hoy y, cuando se corrija, pasarán y ``strict`` obligará a quitar la marca. Los puntos 4 y
-5 se reproducen sobre PostgreSQL en ``tests/integration/test_review_open_points.py``.
+Cada prueba reproduce un punto; el 1 ya está corregido. Las marcadas ``xfail(strict=True)``
+confirman un problema real: fallan hoy y, cuando se corrija, pasarán y ``strict`` obligará a
+quitar la marca. Los puntos 4 y 5 se reproducen sobre PostgreSQL en
+``tests/integration/test_review_open_points.py``.
 """
 
 import asyncio
-from datetime import timedelta
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from pydantic import ValidationError as PydanticValidationError
 
 from app.application.dtos.availability_dto import AvailabilityStatus
+from app.application.dtos.payment_link_dto import PaymentCheckResult, PaymentCheckStatus
+from app.application.dtos.payment_process_dto import ProcessOutcome
 from app.application.use_cases.bot import bot_messages as texts
+from app.application.use_cases.bot.agent_prompt import build_system_prompt
+from app.application.use_cases.bot.agent_session import AgentSession
 from app.application.use_cases.bot.bot_input import normalize, says_already_paid
+from app.application.use_cases.bot.bot_session import BotSession, BotStep
 from app.application.use_cases.bot.payment_notifications import BotPaymentNotifier
 from app.application.use_cases.payment.poll_mercado_pago_payments import (
     DEFAULT_BATCH_SIZE,
@@ -29,13 +35,17 @@ from app.application.use_cases.payment.process_mercado_pago_payment import (
 from app.application.use_cases.payment.void_conflicting_payment_links import (
     VoidConflictingPaymentLinks,
 )
+from app.domain.entities.payment import ManualReviewReason, PaymentValidationStatus
+from app.domain.entities.quote import QuoteStatus
 from app.infrastructure.adapters.primary.web.schemas.override_schemas import (
     OverbookedDecisionRequest,
 )
 from app.infrastructure.adapters.secondary.external_services.fake_payment_gateway_adapter import (
     FakePaymentGatewayAdapter,
 )
+from tests.application.agent_support import ScriptedLanguageModel, call, say
 from tests.application.bot_support import CONVERSATION_ID, HAPPY_PATH, BotHarness
+from tests.application.test_conversation_agent import QUOTE_ARGS
 from tests.mercado_pago_support import (
     ADVANCE,
     NOW,
@@ -61,49 +71,161 @@ def _recorded(uow: InMemoryMercadoPagoUnitOfWork, mp_payment_id: str) -> bool:
     return any(p.mp_payment_id == mp_payment_id for p in uow.state.payments.values())
 
 
-# --- 1. Pago sobre un link anulado -----------------------------------------------------------
+# --- 1. Pago sobre un link anulado (corregido) -----------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Punto 1: list_pollable solo recorre links ACTIVE; un pago hecho en la carrera de la "
-    "anulación (o con el vencimiento de la preferencia fallido) no lo encuentra el cron.",
-)
-async def test_1_the_cron_finds_a_payment_made_on_a_voided_link() -> None:
+def _voided_quote(uow: InMemoryMercadoPagoUnitOfWork, *, voided_ago: timedelta) -> Any:
     quote = make_quote()
     link = make_link(quote)
-    link.void(NOW - timedelta(minutes=10))
-    uow = InMemoryMercadoPagoUnitOfWork()
+    link.void(NOW - voided_ago)
     uow.add_quote(quote, link=link)
+    return quote
+
+
+async def test_1_the_cron_records_a_payment_made_on_a_voided_link_as_conflict() -> None:
+    uow = InMemoryMercadoPagoUnitOfWork()
+    quote = _voided_quote(uow, voided_ago=timedelta(minutes=10))
+    # Otro pago confirmó el horario: el cupo de esta cotización está en conflicto.
+    uow.state.availability[quote.id] = AvailabilityStatus.CONFLICT
     gateway = FakePaymentGatewayAdapter()
-    # Aprobado antes del vencimiento del link: el pago es válido (4.8) y está cobrado.
+    # Mercado Pago cobró antes de aplicar el vencimiento de la preferencia anulada.
     remote = gateway.add_payment(
         quote_id=quote.id, amount=ADVANCE, date_approved=NOW - timedelta(minutes=5)
     )
 
+    summary = await _poll(gateway, uow).execute()
+
+    assert summary.checked == 1 and summary.processed == 1
+    (payment,) = uow.state.payments.values()
+    assert payment.mp_payment_id == remote.mp_payment_id
+    assert payment.validation_status is PaymentValidationStatus.REQUIRES_MANUAL_APPROVAL
+    assert payment.manual_review_reason is ManualReviewReason.CONFLICT
+    assert payment.event_id is None
+    assert uow.state.quotes[quote.id].status is QuoteStatus.PAYMENT_STARTED
+
+
+async def test_1_a_voided_link_is_polled_only_until_its_expiry_plus_the_margin() -> None:
+    uow = InMemoryMercadoPagoUnitOfWork()
+    _voided_quote(uow, voided_ago=timedelta(minutes=1))
+    beyond = make_quote()
+    late_link = make_link(beyond, expires_at=NOW - GRACE - timedelta(seconds=1))
+    late_link.void(NOW - timedelta(hours=1))
+    uow.add_quote(beyond, link=late_link)
+    gateway = FakePaymentGatewayAdapter()
+
     await _poll(gateway, uow).execute()
 
-    assert _recorded(uow, remote.mp_payment_id)
+    assert gateway.calls.count("search_payments") == 1
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Punto 1: tras el aviso de link anulado el menú queda en ALTERNATIVES y 'ya pagué' no "
-    "consulta Mercado Pago.",
-)
-async def test_1_already_paid_after_the_void_notice_checks_mercado_pago() -> None:
+async def _voided_menu() -> tuple[BotHarness, UUID]:
     bot = BotHarness(payments=True)
     await bot.run(*HAPPY_PATH)
     stored = await bot.sessions.get(CONVERSATION_ID)
     assert stored is not None
+    quote_id = UUID(str(stored["quote_id"]))
     await BotPaymentNotifier(
         unit_of_work=bot._unit_of_work, sessions=bot.sessions
-    ).notify_voided_links([UUID(str(stored["quote_id"]))])
+    ).notify_voided_links([quote_id])
+    return bot, quote_id
+
+
+async def _menu_step(bot: BotHarness) -> BotStep:
+    stored = await bot.sessions.get(CONVERSATION_ID)
+    assert stored is not None
+    session = BotSession.from_dict(stored)
+    assert session is not None
+    return session.step
+
+
+async def test_1_already_paid_after_the_void_notice_checks_mercado_pago() -> None:
+    bot, quote_id = await _voided_menu()
+    assert bot.payment_check is not None
+    bot.payment_check.results = [
+        PaymentCheckResult(PaymentCheckStatus.CONFIRMING, client_notified=True)
+    ]
+
+    await bot.say("ya pagué")
+
+    assert bot.payment_check.calls == [quote_id]
+    assert await _menu_step(bot) is BotStep.PAYMENT_IN_REVIEW
+
+
+async def test_1_already_paid_without_a_payment_keeps_the_alternatives() -> None:
+    bot, _ = await _voided_menu()
+
+    reply = await bot.say("ya pagué")
+
+    assert reply.startswith(texts.PAYMENT_NOT_REFLECTED)
+    assert texts.OTHER_DATE in reply and texts.TALK_TO_A_PERSON in reply
+    assert await _menu_step(bot) is BotStep.ALTERNATIVES
+    assert bot.attention.reasons == ["PAYMENT_NOT_FOUND"]
+    # Las opciones siguen funcionando.
+    assert "fecha" in (await bot.say("1")).lower()
+
+
+async def test_1_alternatives_without_a_voided_link_do_not_check_payments() -> None:
+    """Sin anulación (no hubo cupo al cotizar), ALTERNATIVES no consulta Mercado Pago."""
+
+    bot, _ = await _voided_menu()
+    stored = await bot.sessions.get(CONVERSATION_ID)
+    assert stored is not None
+    await bot.sessions.save(CONVERSATION_ID, {**stored, "link_voided": False})
     assert bot.payment_check is not None
 
     await bot.say("ya pagué")
 
-    assert bot.payment_check.calls != []
+    assert bot.payment_check.calls == []
+
+
+async def test_1_a_webhook_payment_after_the_void_moves_the_menu_to_review() -> None:
+    bot, quote_id = await _voided_menu()
+
+    await BotPaymentNotifier(unit_of_work=bot._unit_of_work, sessions=bot.sessions).notify_outcome(
+        ProcessOutcome(
+            ProcessStatus.MANUAL_REVIEW,
+            "123",
+            quote_id=quote_id,
+            payment_id=uuid4(),
+            review_reason=ManualReviewReason.CONFLICT,
+        )
+    )
+
+    assert await _menu_step(bot) is BotStep.PAYMENT_IN_REVIEW
+
+
+async def test_1_the_agent_checks_the_payment_after_the_void_notice() -> None:
+    model = ScriptedLanguageModel(
+        [
+            call("create_quote", **QUOTE_ARGS),
+            say("Paga con el link."),
+            call("check_payment"),
+            say("Un encargado lo revisa."),
+        ]
+    )
+    bot = BotHarness(model=model, payments=True)
+    await bot.say("sí, confirmo")
+    stored = await bot.sessions.get(CONVERSATION_ID)
+    assert stored is not None
+    quote_id = UUID(str(stored["quote_id"]))
+    await BotPaymentNotifier(
+        unit_of_work=bot._unit_of_work, sessions=bot.sessions
+    ).notify_voided_links([quote_id])
+    assert bot.payment_check is not None
+    bot.payment_check.results = [
+        PaymentCheckResult(PaymentCheckStatus.CONFIRMING, client_notified=True)
+    ]
+
+    await bot.say("ya pagué")
+
+    assert bot.payment_check.calls == [quote_id]
+    agent = AgentSession.from_dict(await bot.sessions.get(CONVERSATION_ID) or {})
+    assert agent is not None and agent.payment_state == "IN_REVIEW"
+
+
+def test_1_the_agent_prompt_asks_to_check_after_a_voided_link() -> None:
+    prompt = build_system_prompt(date(2026, 12, 1)).replace("\n", " ")
+    assert "si su link de pago se anuló" in prompt
 
 
 # --- 2. Más links que el lote del cron -------------------------------------------------------

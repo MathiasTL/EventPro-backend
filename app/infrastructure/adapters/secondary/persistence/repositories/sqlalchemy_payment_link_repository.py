@@ -53,7 +53,10 @@ class SqlAlchemyPaymentLinkRepository:
             select(PaymentLinkModel)
             .join(QuoteModel, QuoteModel.id == PaymentLinkModel.quote_id)
             .where(
-                PaymentLinkModel.status == PaymentLinkStatus.ACTIVE.value,
+                # Un link anulado puede haber cobrado antes de vencerse la preferencia.
+                PaymentLinkModel.status.in_(
+                    [PaymentLinkStatus.ACTIVE.value, PaymentLinkStatus.VOIDED.value]
+                ),
                 PaymentLinkModel.expires_at > now - grace,
                 QuoteModel.status.in_(["PAYMENT_STARTED", "EXPIRED"]),
             )

@@ -179,15 +179,25 @@ async def test_without_adapter_nothing_is_queried() -> None:
     assert uow.state.commits == 0
 
 
-async def test_links_beyond_the_margin_or_voided_are_not_polled() -> None:
+async def test_links_beyond_the_margin_or_of_closed_quotes_are_not_polled() -> None:
     uow, gateway = InMemoryMercadoPagoUnitOfWork(), FakePaymentGatewayAdapter()
     _with_link(uow, make_quote(), expires_at=NOW - GRACE - timedelta(seconds=1))
-    voided = _with_link(uow, make_quote())
-    uow.state.links[voided.id].void(NOW - timedelta(minutes=1))
+    voided_late = _with_link(uow, make_quote(), expires_at=NOW - GRACE - timedelta(seconds=1))
+    uow.state.links[voided_late.id].void(NOW - timedelta(hours=1))
     _with_link(uow, make_quote(status=QuoteStatus.CONVERTED))
     _with_link(uow, make_quote(status=QuoteStatus.CANCELLED))
 
     assert (await _poller(uow, gateway).execute()).checked == 0
+
+
+async def test_a_voided_link_is_still_polled_within_the_margin() -> None:
+    """Mercado Pago puede cobrar antes de aplicar el vencimiento de la preferencia anulada."""
+
+    uow, gateway = InMemoryMercadoPagoUnitOfWork(), FakePaymentGatewayAdapter()
+    voided = _with_link(uow, make_quote())
+    uow.state.links[voided.id].void(NOW - timedelta(minutes=1))
+
+    assert (await _poller(uow, gateway).execute()).checked == 1
     assert uow.state.links[voided.id].status is PaymentLinkStatus.VOIDED
 
 

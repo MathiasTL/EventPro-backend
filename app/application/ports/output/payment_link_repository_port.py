@@ -23,11 +23,13 @@ class IPaymentLinkRepositoryPort(Protocol):
     async def list_pollable(
         self, *, now: datetime, grace: timedelta, limit: int
     ) -> Sequence[PaymentLink]:
-        """Links ``ACTIVE`` con ``expires_at + grace > now`` cuya cotización espera el pago.
+        """Links con ``expires_at + grace > now`` cuya cotización espera el pago.
 
         Incluye las cotizaciones ``EXPIRED`` dentro del margen: un pago aprobado dentro de la
-        vigencia del link se acepta aunque se detecte tarde (spec 10, 4.8). Los más antiguos
-        primero.
+        vigencia del link se acepta aunque se detecte tarde (spec 10, 4.8). Incluye también los
+        links ``VOIDED``: Mercado Pago puede aceptar un pago antes de que se aplique el
+        vencimiento de la preferencia, y ese pago debe registrarse (queda en ``CONFLICT`` si el
+        horario ya no está). Los más antiguos primero.
         """
 
     async def list_active_for_event_dates(
