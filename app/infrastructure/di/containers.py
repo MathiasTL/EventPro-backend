@@ -58,6 +58,8 @@ from app.application.ports.output.event_dedup_port import IEventDedupPort
 from app.application.ports.output.gateway_event_port import IGatewayEventPort
 from app.application.ports.output.gateway_event_queue_port import IGatewayEventQueuePort
 from app.application.ports.output.inbox_lookup_port import IInboxLookupPort
+from app.application.ports.output.incoming_flush_scheduler_port import IIncomingFlushSchedulerPort
+from app.application.ports.output.incoming_message_buffer_port import IIncomingMessageBufferPort
 from app.application.ports.output.language_model_port import ILanguageModelPort
 from app.application.ports.output.manual_booking_port import IBookingDocuments, IManualBookingStore
 from app.application.ports.output.messaging_port import IMessagingPort
@@ -80,6 +82,7 @@ from app.application.use_cases.auth.logout import LogoutUseCase
 from app.application.use_cases.auth.refresh import RefreshUseCase
 from app.application.use_cases.bot.agent_engine import ConversationAgent
 from app.application.use_cases.bot.bot_handoff import BotHandoffRecorder
+from app.application.use_cases.bot.debounce_incoming_message import DebounceIncomingMessage
 from app.application.use_cases.bot.handle_incoming_message import HandleIncomingMessage
 from app.application.use_cases.bot.payment_receipt import PaymentReceiptHandler
 from app.application.use_cases.catalog.manage_catalog import ManageCatalogUseCase
@@ -171,6 +174,9 @@ from app.infrastructure.adapters.secondary.cache.redis_conversation_session_adap
 )
 from app.infrastructure.adapters.secondary.cache.redis_event_dedup_adapter import (
     RedisEventDedupAdapter,
+)
+from app.infrastructure.adapters.secondary.cache.redis_incoming_message_buffer_adapter import (
+    RedisIncomingMessageBufferAdapter,
 )
 from app.infrastructure.adapters.secondary.cache.redis_lock_adapter import RedisLockAdapter
 from app.infrastructure.adapters.secondary.events.redis_conversation_event_publisher import (
@@ -272,6 +278,9 @@ from app.infrastructure.adapters.secondary.persistence.user_repository import (
 )
 from app.infrastructure.adapters.secondary.queue.arq_gateway_event_queue import (
     ArqGatewayEventQueue,
+)
+from app.infrastructure.adapters.secondary.queue.arq_incoming_flush_scheduler import (
+    ArqIncomingFlushScheduler,
 )
 from app.infrastructure.adapters.secondary.signature.pades_signature_adapter import (
     PadesSignatureAdapter,
@@ -501,7 +510,7 @@ def get_process_gateway_event_use_case() -> ProcessGatewayEvent:
     return ProcessGatewayEvent(
         transaction=sqlalchemy_outbox_repository.SqlAlchemyOutboxTransaction(session_factory),
         gateway=get_gateway_event_port(),
-        incoming_handler=get_handle_incoming_message_use_case(),
+        incoming_handler=get_debounce_incoming_message_use_case(),
         inbox=SqlAlchemyInboxEventUnitOfWork(session_factory),
         publisher=get_conversation_event_publisher(),
         lookup=get_inbox_lookup(),
@@ -971,6 +980,9 @@ def clear_application_caches() -> None:
     get_language_model_port.cache_clear()
     get_conversation_agent.cache_clear()
     get_handle_incoming_message_use_case.cache_clear()
+    get_incoming_message_buffer.cache_clear()
+    get_incoming_flush_scheduler.cache_clear()
+    get_debounce_incoming_message_use_case.cache_clear()
     get_arq_pool.cache_clear()
     get_event_dedup_port.cache_clear()
     get_gateway_event_queue_port.cache_clear()
@@ -1336,4 +1348,31 @@ def get_handle_incoming_message_use_case() -> HandleIncomingMessage:
             publisher=get_conversation_event_publisher(),
             clock=get_clock_port(),
         ),
+    )
+
+
+@lru_cache
+def get_incoming_message_buffer() -> IIncomingMessageBufferPort:
+    return RedisIncomingMessageBufferAdapter(get_redis_client())
+
+
+@lru_cache
+def get_incoming_flush_scheduler() -> IIncomingFlushSchedulerPort:
+    return ArqIncomingFlushScheduler(get_arq_pool())
+
+
+@lru_cache
+def get_debounce_incoming_message_use_case() -> DebounceIncomingMessage:
+    """Agrupa los mensajes seguidos delante del bot; solo actúa con el agente configurado."""
+
+    settings = get_settings()
+    return DebounceIncomingMessage(
+        handler=get_handle_incoming_message_use_case(),
+        buffer=get_incoming_message_buffer(),
+        scheduler=get_incoming_flush_scheduler(),
+        lock=get_bot_lock(),
+        clock=get_clock_port(),
+        enabled=get_conversation_agent() is not None,
+        silence_seconds=settings.bot_debounce_seconds,
+        max_seconds=settings.bot_debounce_max_seconds,
     )

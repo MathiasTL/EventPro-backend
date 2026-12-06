@@ -98,6 +98,10 @@ class Settings(BaseSettings):
     openai_api_key: SecretStr | None = None
     openai_model: str = "gpt-6-luna"
     openai_timeout_seconds: float = Field(default=15.0, gt=0)
+    # Agrupación de mensajes seguidos del cliente antes de que el agente responda: cada mensaje
+    # reinicia la espera de silencio y el grupo se entrega a más tardar al cumplirse el tope.
+    bot_debounce_seconds: float = Field(default=4.0, gt=0)
+    bot_debounce_max_seconds: float = Field(default=12.0, gt=0)
 
     # --- Almacenamiento de comprobantes/evidencias (E5) ---
     storage_backend: str = "local"
@@ -173,6 +177,12 @@ class Settings(BaseSettings):
         return self.openai_api_key is not None and bool(
             self.openai_api_key.get_secret_value().strip()
         )
+
+    @model_validator(mode="after")
+    def _debounce_cap_covers_the_silence_window(self) -> Self:
+        if self.bot_debounce_max_seconds < self.bot_debounce_seconds:
+            raise ValueError("BOT_DEBOUNCE_MAX_SECONDS no puede ser menor que BOT_DEBOUNCE_SECONDS")
+        return self
 
     @model_validator(mode="after")
     def _chatwoot_configuration_is_complete(self) -> Self:

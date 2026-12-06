@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import inspect
 import sys
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -16,6 +17,10 @@ from arq.worker import create_worker
 from structlog.testing import capture_logs
 
 from app.application.dtos.gateway_event_dto import GatewayEventOutcome
+from app.application.use_cases.bot.debounce_incoming_message import (
+    DebounceIncomingMessage,
+    FlushOutcome,
+)
 from app.application.use_cases.messaging.process_gateway_event import ProcessGatewayEvent
 from app.core.config import get_settings
 from app.domain.exceptions.messaging_exceptions import MessagingUnavailableError
@@ -26,6 +31,9 @@ from app.infrastructure.adapters.secondary.persistence.database import (
 from app.infrastructure.adapters.secondary.queue.arq_gateway_event_queue import (
     GATEWAY_EVENT_DEFER_SECONDS,
     PROCESS_GATEWAY_EVENT_JOB,
+)
+from app.infrastructure.adapters.secondary.queue.arq_incoming_flush_scheduler import (
+    FLUSH_INCOMING_MESSAGES_JOB,
 )
 from app.infrastructure.di import containers
 
@@ -82,7 +90,7 @@ def _ctx(use_case: _RecordingUseCase, job_try: int | None = 1) -> dict[str, Any]
 
 
 def test_the_job_is_registered_with_bounded_tries_and_no_kept_result(worker: ModuleType) -> None:
-    (job,) = worker.WorkerSettings.functions
+    job = next(j for j in worker.WorkerSettings.functions if j.name == PROCESS_GATEWAY_EVENT_JOB)
 
     assert job.name == PROCESS_GATEWAY_EVENT_JOB == "process_gateway_event"
     assert job.coroutine is worker.process_gateway_event
@@ -102,10 +110,51 @@ def test_events_are_enqueued_with_a_short_defer_so_sent_is_committed_first() -> 
     assert GATEWAY_EVENT_DEFER_SECONDS == 2
 
 
+def test_the_flush_job_is_registered_with_few_tries_no_kept_result_and_a_turn_long_timeout(
+    worker: ModuleType,
+) -> None:
+    job = next(j for j in worker.WorkerSettings.functions if j.name == FLUSH_INCOMING_MESSAGES_JOB)
+
+    assert job.name == "flush_incoming_messages"
+    assert job.coroutine is worker.flush_incoming_messages
+    assert job.max_tries == worker.FLUSH_INCOMING_MAX_TRIES == 3
+    assert job.keep_result_s == 0
+    assert job.timeout_s == worker.FLUSH_INCOMING_TIMEOUT_SECONDS == 60
+
+
+class _RecordingDebounce:
+    def __init__(self, outcome: FlushOutcome) -> None:
+        self.outcome = outcome
+        self.calls: list[int] = []
+
+    async def flush(self, conversation_id: int) -> FlushOutcome:
+        self.calls.append(conversation_id)
+        return self.outcome
+
+
+async def test_the_flush_job_only_delegates_the_conversation_id_to_the_use_case(
+    worker: ModuleType,
+) -> None:
+    debounce = _RecordingDebounce(FlushOutcome.BUSY)
+
+    result = await worker.flush_incoming_messages({"debounce_incoming_message": debounce}, 77)
+
+    assert debounce.calls == [77]
+    assert result == "BUSY"
+
+
+def test_the_scheduled_arguments_bind_to_the_flush_job_signature(worker: ModuleType) -> None:
+    # ``ArqIncomingFlushScheduler`` encola ``(FLUSH_INCOMING_MESSAGES_JOB, conversation_id)``.
+    bound = inspect.signature(worker.flush_incoming_messages).bind({}, 77)
+
+    assert dict(bound.arguments) == {"ctx": {}, "conversation_id": 77}
+
+
 async def test_arq_can_build_a_worker_that_knows_the_job(worker: ModuleType) -> None:
     arq_worker = create_worker(worker.WorkerSettings)
     try:
         assert PROCESS_GATEWAY_EVENT_JOB in arq_worker.functions
+        assert FLUSH_INCOMING_MESSAGES_JOB in arq_worker.functions
     finally:
         await arq_worker.close()
 
@@ -261,6 +310,7 @@ async def test_startup_wires_the_gateway_event_use_case(
     await worker.startup(ctx)
     try:
         assert isinstance(ctx["process_gateway_event"], ProcessGatewayEvent)
+        assert isinstance(ctx["debounce_incoming_message"], DebounceIncomingMessage)
         assert isinstance(ctx["dispatch_lock"], asyncio.Lock)
     finally:
         await worker.shutdown(ctx)
