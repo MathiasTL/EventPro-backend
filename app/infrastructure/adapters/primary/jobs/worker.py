@@ -21,7 +21,11 @@ from app.infrastructure.adapters.secondary.persistence.database import get_sessi
 from app.infrastructure.adapters.secondary.queue.arq_gateway_event_queue import (
     PROCESS_GATEWAY_EVENT_JOB,
 )
+from app.infrastructure.adapters.secondary.queue.arq_incoming_flush_scheduler import (
+    FLUSH_INCOMING_MESSAGES_JOB,
+)
 from app.infrastructure.di.containers import (
+    get_debounce_incoming_message_use_case,
     get_dispatch_due_messages_use_case,
     get_expire_due_quotes_use_case,
     get_process_gateway_event_use_case,
@@ -39,6 +43,11 @@ CYCLE_TIMEOUT_SECONDS = 55
 GATEWAY_EVENT_MAX_TRIES = 5
 GATEWAY_EVENT_TIMEOUT_SECONDS = 30
 GATEWAY_EVENT_RETRY_BASE_SECONDS = 5
+# Agrupación de mensajes del cliente: la revisión no espera (si hay un turno en curso se reagenda a
+# sí misma); el tiempo máximo cubre un turno completo del bot. Pocos intentos: solo cubren que el
+# worker se detenga a mitad de camino, y repetir un turno ya tomado no responde dos veces.
+FLUSH_INCOMING_MAX_TRIES = 3
+FLUSH_INCOMING_TIMEOUT_SECONDS = 60
 
 
 async def startup(ctx: dict[str, Any]) -> None:
@@ -47,6 +56,7 @@ async def startup(ctx: dict[str, Any]) -> None:
     ctx["dispatch_lock"] = asyncio.Lock()
     ctx["dispatch_due_messages"] = get_dispatch_due_messages_use_case()
     ctx["process_gateway_event"] = get_process_gateway_event_use_case()
+    ctx["debounce_incoming_message"] = get_debounce_incoming_message_use_case()
     if not settings.chatwoot_enabled:
         get_logger("worker").warning(
             "worker_using_fake_messaging",
@@ -108,6 +118,13 @@ async def process_gateway_event(
     return outcome.value
 
 
+async def flush_incoming_messages(ctx: dict[str, Any], conversation_id: int) -> str:
+    """Revisa el grupo de mensajes de una conversación y, si su ventana cerró, lo entrega al bot."""
+
+    outcome = await ctx["debounce_incoming_message"].flush(conversation_id)
+    return str(outcome.value)
+
+
 async def expire_due_quotes(ctx: dict[str, Any]) -> int:
     """RN-09: un minuto; la transacción y el commit pertenecen al adaptador primario."""
     async with get_sessionmaker()() as session, session.begin():
@@ -135,7 +152,14 @@ class WorkerSettings:
             max_tries=GATEWAY_EVENT_MAX_TRIES,
             keep_result=0,
             timeout=GATEWAY_EVENT_TIMEOUT_SECONDS,
-        )
+        ),
+        func(
+            flush_incoming_messages,
+            name=FLUSH_INCOMING_MESSAGES_JOB,
+            max_tries=FLUSH_INCOMING_MAX_TRIES,
+            keep_result=0,
+            timeout=FLUSH_INCOMING_TIMEOUT_SECONDS,
+        ),
     ]
     cron_jobs = [
         cron(expire_due_quotes, name="expire_due_quotes", second=0, unique=True, max_tries=1),
