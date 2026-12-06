@@ -124,6 +124,19 @@ El worker (`process_gateway_event`) enruta. Se procesan los **avisos de entrega*
 * **Mensaje entrante en `pending`:** se entrega al bot (`HandleIncomingMessage`, estado conversacional en Redis por `conversation_id`). Con la conversación en `open`, el bot no responde.
 * **Bot e inbox:** el bot responde solo en `pending` (modo `BOT`); con `open` (modo `HUMAN`) atiende un encargado. Al derivar, el bot persiste motivo, resumen e instante en `conversation_links` y emite `handoff.requested`. El procesamiento de un comprobante adjunto (RF-11) sigue en el flujo del bot. Detalle en el [documento 09](09-spec-e1-bandeja-conversaciones.md), secciones 6.1 y 6.2.
 
+#### Agrupación de mensajes seguidos del cliente (debounce)
+
+Un cliente suele escribir una idea en varios mensajes cortos. Para que el agente responda una sola vez con todo el contexto, `ProcessGatewayEvent` entrega el mensaje a `DebounceIncomingMessage`, que se coloca delante de `HandleIncomingMessage` sin cambiar el registro del evento en la bandeja (que sigue siendo inmediato).
+
+* **Solo con el agente de OpenAI.** Sin `OPENAI_API_KEY` (motor de menús), cada mensaje se responde al instante, como antes. Las notas privadas y las conversaciones en `open` no se agrupan.
+* **Ventana de silencio.** Cada mensaje nuevo reinicia una espera de `BOT_DEBOUNCE_SECONDS` (4 s por defecto). Cuando termina sin mensajes nuevos, el bot recibe **un solo mensaje**: los textos en orden de llegada, separados por salto de línea, y los adjuntos de todos.
+* **Tope.** El grupo se entrega a más tardar `BOT_DEBOUNCE_MAX_SECONDS` (12 s por defecto) después de su primer mensaje, aunque el cliente siga escribiendo.
+* **Adjuntos.** Un mensaje con imagen o documento cierra la ventana al instante: el texto pendiente y el adjunto se procesan juntos (por ejemplo, un comprobante de pago).
+* **Mensajes durante un turno.** El turno del bot en curso no se cancela. Lo que el cliente escriba mientras tanto forma un grupo nuevo, que se responde en el turno siguiente.
+* **Impacto en la latencia.** La primera respuesta del agente se retrasa lo que dure el silencio (4 s por defecto, 12 s como máximo) más el turno normal del agente.
+
+Funcionamiento: el mensaje se agrega a un buffer en Redis por conversación (`eventpro:bot:debounce:{conversation_id}`, idempotente por id de mensaje, vencimiento de 10 minutos) y se encola en arq el trabajo `flush_incoming_messages`, diferido por la ventana (de inmediato si hay adjunto); el primer mensaje del grupo encola además uno al cumplirse el tope. Cada ejecución revisa el grupo: sin mensajes, no hace nada; con la ventana abierta, se reagenda para el cierre real; con un turno en curso (cerrojo `eventpro:bot:debounce-flush:{conversation_id}`), se reagenda 2 s después sin esperar ni perder mensajes; en otro caso toma el grupo de forma atómica y llama a `HandleIncomingMessage` una sola vez. Los trabajos no duermen ni retienen el cerrojo del bot mientras esperan.
+
 El endpoint **no se expone a internet**: el proxy lo bloquea y solo es accesible por la red interna de Docker.
 
 ### 3.4 API para la bandeja de EventPro
@@ -189,6 +202,8 @@ Variables nuevas de EventPro (sustituyen a `WHATSAPP_*`, que pasan a configurars
 | `CHATWOOT_CONNECT_TIMEOUT_SECONDS` | Espera de conexión (3 s por defecto). |
 | `CHATWOOT_TEMPLATE_LANGUAGE` | Código de idioma de las plantillas (`es` por defecto). |
 | `CHATWOOT_TEMPLATE_CATEGORY` | Categoría de las plantillas (`UTILITY` por defecto). |
+| `BOT_DEBOUNCE_SECONDS` | Silencio que cierra la ventana de agrupación de mensajes del cliente (4 s por defecto; mayor que 0). |
+| `BOT_DEBOUNCE_MAX_SECONDS` | Tope de la ventana desde el primer mensaje del grupo (12 s por defecto; no menor que `BOT_DEBOUNCE_SECONDS`). |
 
 Reglas de validación al arrancar (el error nombra solo las variables que faltan, nunca sus valores):
 
