@@ -1,4 +1,11 @@
-# 🎉 EventPro — Backend
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="Docs/assets/eventpro-logo-dark.png">
+    <img src="Docs/assets/eventpro-logo.png" alt="EventPro" width="420">
+  </picture>
+</p>
+
+# EventPro — Backend
 
 > Automatización de cotizaciones por WhatsApp y control operativo para una promotora de eventos en Lima, Perú — Hora Loca, DJ, ambientación, toldos y muñecos gigantes.
 
@@ -33,7 +40,7 @@ Empieza por la visión de negocio: [Visión, Alcance y Actores](Docs/01-requisit
 | Auth y seguridad | PyJWT (JWT), pwdlib (Argon2id), slowapi (rate limiting), filetype (MIME real) | [`requirements.txt`](requirements.txt), [ADR-09](Docs/02-arquitectura/04-adr-decisiones-arquitectura.md) |
 | Firma electrónica | pyHanko (PAdES) + certificado PKCS#12 | [ADR-07](Docs/02-arquitectura/04-adr-decisiones-arquitectura.md) |
 | Calidad | pytest + pytest-asyncio + pytest-cov, ruff, mypy, Testcontainers | [`requirements-dev.txt`](requirements-dev.txt) |
-| Integraciones | Chatwoot (gateway de mensajería) + WhatsApp Cloud API v20, Google Maps Platform | [`.env.example`](.env.example), [Spec del gateway](Docs/02-arquitectura/05-spec-chatwoot-gateway.md) |
+| Integraciones | Chatwoot (gateway de mensajería) + WhatsApp Cloud API v20. El cálculo de rutas usa un estimador simulado de distancia fija; aún no hay un proveedor de mapas conectado | [`.env.example`](.env.example), [Spec del gateway](Docs/02-arquitectura/05-spec-chatwoot-gateway.md) |
 | Infra local | Docker multi-stage + Compose (api, worker, db, redis); opcionales: Chatwoot y proxy Caddy | [`Dockerfile`](Dockerfile), [`docker-compose.yml`](docker-compose.yml), [`docker-compose.chatwoot.yml`](docker-compose.chatwoot.yml), [`docker-compose.proxy.yml`](docker-compose.proxy.yml) |
 
 ## 🏛️ Arquitectura en 30 segundos
@@ -153,7 +160,7 @@ Agrupado desde [`.env.example`](.env.example) — detalle en [guía de entorno](
 | Postgres | `POSTGRES_*`, `DATABASE_URL` (asyncpg) |
 | Redis | `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD`, `REDIS_DB` |
 | Chatwoot (gateway) | `CHATWOOT_BASE_URL`, `CHATWOOT_ACCOUNT_ID`, `CHATWOOT_INBOX_ID`, `CHATWOOT_BOT_TOKEN`, `CHATWOOT_AGENT_TOKEN`, `CHATWOOT_WEBHOOK_SECRET`, `CHATWOOT_TIMEOUT_SECONDS`, `CHATWOOT_CONNECT_TIMEOUT_SECONDS`, `CHATWOOT_TEMPLATE_LANGUAGE`, `CHATWOOT_TEMPLATE_CATEGORY`. Con `CHATWOOT_BASE_URL` definida se usa el adaptador real; sin ella, el simulado (solo `development` y `test`). En `staging` y `production` las seis primeras son obligatorias. Las credenciales de Meta se configuran dentro de Chatwoot; en `chatwoot.env.example` van los secretos propios de Chatwoot |
-| Maps | `GOOGLE_MAPS_API_KEY`, `PROMOTORA_BASE_LATITUDE/LONGITUDE` |
+| Maps (pendiente) | `GOOGLE_MAPS_API_KEY`: reservada para una integración futura; la aplicación no la usa todavía. `PROMOTORA_BASE_LATITUDE/LONGITUDE` |
 | Negocio | `SIMULTANEOUS_SHOWS_THRESHOLD=3`, `ADVANCE_DEADLINE_HOURS=24`, `AVAILABILITY_RECHECK_MINUTES=60`, `MOBILITY_MARGIN_PERCENT=15`, `ADVANCE_PERCENT=10`, `TRANSIT_REST_BUFFER_MINUTES=30` |
 | Almacenamiento | `STORAGE_BACKEND`, `LOCAL_STORAGE_PATH` |
 | Firma electrónica | `SIGNATURE_PKCS12_PATH`, `SIGNATURE_PKCS12_PASSWORD`, `SIGNATURE_TSA_URL`, `SIGNATURE_LINK_TTL_HOURS`, `SIGNATURE_OTP_TTL_MINUTES`, `SIGNATURE_OTP_MAX_ATTEMPTS`, `SIGNATURE_OTP_PROOF_TTL_MINUTES` |
