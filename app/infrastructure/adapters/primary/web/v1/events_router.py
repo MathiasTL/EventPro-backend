@@ -6,8 +6,10 @@ from uuid import UUID
 
 from fastapi import APIRouter, Body, Depends, Form, Query, Request
 
+from app.application.dtos.balance_collection_dto import CollectEventBalanceInput
 from app.application.dtos.event_extension_dto import RegisterEventExtensionInput
 from app.application.dtos.event_schedule_dto import EventScheduleFilters, ScheduleActor
+from app.application.ports.input.balance_collection_port import ICollectEventBalancePort
 from app.application.ports.input.event_extension_port import (
     IRegisterEventExtensionPort,
     ISettleEventPort,
@@ -18,6 +20,7 @@ from app.application.use_cases.event.access_errors import EventRoleForbiddenErro
 from app.application.use_cases.event.get_event_schedule import ScheduleAssignmentRequiredError
 from app.application.use_cases.event.start_event import EventAccessDeniedError
 from app.domain.exceptions.event_exceptions import (
+    BalanceAmountMismatchError,
     BalancePendingError,
     EventResourceConflictError,
     ExtensionPaymentMismatchError,
@@ -31,6 +34,8 @@ from app.domain.value_objects.role import Role
 from app.infrastructure.adapters.primary.web.deps import AuthContext, get_auth_context, require_role
 from app.infrastructure.adapters.primary.web.problem import ProblemError
 from app.infrastructure.adapters.primary.web.schemas.event_schemas import (
+    BalanceCollectionRequest,
+    BalanceCollectionResponse,
     EventExtensionRequest,
     EventExtensionResponse,
     EventScheduleResponse,
@@ -40,6 +45,7 @@ from app.infrastructure.adapters.primary.web.schemas.event_schemas import (
     StartEventResponse,
 )
 from app.infrastructure.di.containers import (
+    get_collect_event_balance_use_case,
     get_event_schedule_use_case,
     get_register_event_extension_use_case,
     get_settle_event_use_case,
@@ -100,7 +106,7 @@ async def get_schedule(
     summary="Iniciar el evento con saldo pre-show verificado",
     description=(
         "US-17 parcial: SCHEDULED o AWAITING_BALANCE → IN_PROGRESS, con saldo verificado "
-        "mediante un Fake temporal de E5. El servidor registra la hora UTC. No registra "
+        "con los pagos BALANCE VERIFIED. El servidor registra la hora UTC. No registra "
         "pagos nuevos ni recibe importes, evidencia o fechas del cliente."
     ),
     responses={
@@ -130,6 +136,62 @@ async def start_event(
     except BalancePendingError as exc:
         raise ProblemError(400, exc.code, "Saldo pendiente", str(exc)) from exc
     return StartEventResponse.model_validate(result)
+
+
+@router.post(
+    "/{event_id}/check-in-and-collect",
+    response_model=BalanceCollectionResponse,
+    status_code=201,
+    summary="Cobrar el saldo pre-show e iniciar el evento",
+    description=(
+        "SCHEDULED o AWAITING_BALANCE → IN_PROGRESS. amount debe ser igual al saldo pendiente. "
+        "Crea un pago BALANCE VERIFIED, pendiente de auditoría, y registra el inicio en una "
+        "sola transacción."
+    ),
+    responses={
+        400: {"description": "El monto no es igual al saldo pendiente"},
+        401: {"description": "Autenticación requerida"},
+        403: {"description": "Rol no permitido"},
+        404: {"description": "Evento inexistente o fuera de alcance"},
+        409: {"description": "Estado incompatible o sin saldo pendiente"},
+        422: {"description": "Datos o evidencia inválidos"},
+    },
+)
+async def collect_event_balance(
+    event_id: UUID,
+    context: Annotated[
+        AuthContext, Depends(require_role(Role.OPERADOR, Role.ENCARGADO, Role.SUPERADMIN))
+    ],
+    use_case: Annotated[ICollectEventBalancePort, Depends(get_collect_event_balance_use_case)],
+    payload: Annotated[BalanceCollectionRequest, Form(media_type="multipart/form-data")],
+) -> BalanceCollectionResponse:
+    try:
+        data = await payload.evidence_file.read(5 * 1024 * 1024 + 1)
+        result = await use_case.execute(
+            CollectEventBalanceInput(
+                event_id,
+                payload.amount,
+                payload.payment_method,
+                data,
+                payload.evidence_file.content_type or "",
+                payload.evidence_file.filename or "evidence",
+                payload.transaction_reference,
+            ),
+            ScheduleActor(context.user_id, context.role),
+        )
+    except EventRoleForbiddenError as exc:
+        raise ProblemError(403, "forbidden", "Prohibido", str(exc)) from exc
+    except EvidenceValidationError as exc:
+        raise ProblemError(422, exc.code, "Comprobante inválido", str(exc)) from exc
+    except ValidationError as exc:
+        raise ProblemError(422, "validation-error", "Error de validación", str(exc)) from exc
+    except ResourceNotFoundError as exc:
+        raise ProblemError(404, "not-found", "No encontrado", str(exc)) from exc
+    except InvalidEventStateError as exc:
+        raise ProblemError(409, exc.code, "Conflicto", str(exc)) from exc
+    except BalanceAmountMismatchError as exc:
+        raise ProblemError(400, exc.code, "Monto incorrecto", str(exc)) from exc
+    return BalanceCollectionResponse.model_validate(result)
 
 
 @router.post(

@@ -253,6 +253,23 @@ class SqlAlchemyEventRepository:
             await self._session.rollback()
             raise
 
+    async def save_balance_collection(self, event: Event, payment: Payment) -> None:
+        """Inserta el cobro y confirma el inicio en el mismo commit de ``save_start``."""
+        try:
+            if (
+                payment.event_id != event.id
+                or payment.quote_id != event.quote_id
+                or payment.concept is not PaymentConcept.BALANCE
+                or payment.validation_status is not PaymentValidationStatus.VERIFIED
+            ):
+                raise InvalidEventStateError("El cobro de saldo no corresponde al evento.")
+            self._session.add(payment_to_model(payment))
+            await self._session.flush()
+        except BaseException:
+            await self._session.rollback()
+            raise
+        await self.save_start(event)
+
     async def list_for_schedule(
         self, filters: EventScheduleFilters, *, event_ids: frozenset[UUID] | None = None
     ) -> Sequence[Event]:

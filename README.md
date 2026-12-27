@@ -183,11 +183,11 @@ El CI ejecuta lint, formato, tipos y pruebas con una cobertura mínima del 75 %.
 - [x] Contratos PDF con firma por enlace y código OTP
 - [x] Catálogo, inventario, reservas manuales, cronograma y dashboard
 - [x] Autenticación, roles y auditoría
+- [x] Cobro del saldo pre-show con evidencia e inicio del evento
 
 **Pendiente**
 
 - [ ] Proveedor de mapas real para calcular la movilidad (hoy usa una distancia fija)
-- [ ] Cobro del saldo, necesario para iniciar y liquidar eventos con saldo pendiente
 - [ ] Asignación de elencos a eventos desde la plataforma
 
 ---

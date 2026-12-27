@@ -14,6 +14,7 @@ from app.application.dtos.quote_dto import (
     PaymentInstructionsDTO,
     WalletInstructionDTO,
 )
+from app.application.ports.input.balance_collection_port import ICollectEventBalancePort
 from app.application.ports.input.client_read_port import IFindClientsPort, IGetClientPort
 from app.application.ports.input.dashboard_port import IGetExecutiveDashboardPort
 from app.application.ports.input.event_extension_port import (
@@ -93,6 +94,7 @@ from app.application.use_cases.crew.manage_crews import ManageCrewsUseCase
 from app.application.use_cases.crew.override_transit_interval import (
     OverrideCrewTransitIntervalUseCase,
 )
+from app.application.use_cases.event.collect_event_balance import CollectEventBalanceUseCase
 from app.application.use_cases.event.get_event_schedule import GetEventScheduleUseCase
 from app.application.use_cases.event.register_event_extension import RegisterEventExtensionUseCase
 from app.application.use_cases.event.settle_event import SettleEventUseCase
@@ -180,7 +182,6 @@ from app.infrastructure.adapters.secondary.events.redis_conversation_event_subsc
     RedisConversationEventSubscriber,
 )
 from app.infrastructure.adapters.secondary.external_services import (
-    fake_payment_verification_adapter,
     system_clock_adapter,
 )
 from app.infrastructure.adapters.secondary.external_services.chatwoot.chatwoot_client import (
@@ -240,6 +241,7 @@ from app.infrastructure.adapters.secondary.persistence.repositories import (
     sqlalchemy_inbox_lookup,
     sqlalchemy_outbox_repository,
     sqlalchemy_payment_repository,
+    sqlalchemy_pre_show_payment_verification,
     sqlalchemy_quote_repository,
 )
 from app.infrastructure.adapters.secondary.persistence.repositories.sqlalchemy_contract_repository import (  # noqa: E501
@@ -396,9 +398,10 @@ def get_crew_schedule_read_port(
     return SqlAlchemyCrewScheduleReadAdapter(session)
 
 
-@lru_cache
-def get_pre_show_payment_verification_port() -> IPreShowPaymentVerificationPort:
-    return fake_payment_verification_adapter.FakePreShowPaymentVerificationAdapter()
+def get_pre_show_payment_verification_port(
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> IPreShowPaymentVerificationPort:
+    return sqlalchemy_pre_show_payment_verification.SqlAlchemyPreShowPaymentVerification(session)
 
 
 @lru_cache
@@ -756,6 +759,24 @@ def get_register_event_extension_use_case(
     )
 
 
+def get_collect_event_balance_use_case(
+    session: Annotated[AsyncSession, Depends(get_session)],
+    payments: Annotated[
+        IPreShowPaymentVerificationPort, Depends(get_pre_show_payment_verification_port)
+    ],
+    storage: Annotated[IPaymentEvidenceStoragePort, Depends(get_extension_evidence_storage)],
+    crews: Annotated[ICrewScheduleReadPort, Depends(get_crew_schedule_read_port)],
+    clock: Annotated[IClockPort, Depends(get_clock_port)],
+) -> ICollectEventBalancePort:
+    return CollectEventBalanceUseCase(
+        sqlalchemy_event_repository.SqlAlchemyEventRepository(session),
+        payments,
+        storage,
+        crews,
+        clock,
+    )
+
+
 def get_settle_event_use_case(
     session: Annotated[AsyncSession, Depends(get_session)],
     crews: Annotated[ICrewScheduleReadPort, Depends(get_crew_schedule_read_port)],
@@ -950,7 +971,6 @@ def clear_application_caches() -> None:
     get_list_audit_logs_use_case.cache_clear()
     get_evidence_storage.cache_clear()
     get_extension_evidence_storage.cache_clear()
-    get_pre_show_payment_verification_port.cache_clear()
     get_clock_port.cache_clear()
     get_mobility_tariff.cache_clear()
     get_financial_engine.cache_clear()

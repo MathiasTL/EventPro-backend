@@ -1,4 +1,4 @@
-"""Fake temporal de E5, configurable por event_id y sin acceso a PostgreSQL."""
+"""Doble para pruebas, configurable por event_id y sin acceso a PostgreSQL."""
 
 from collections.abc import Mapping
 from uuid import UUID

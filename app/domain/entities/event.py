@@ -14,6 +14,7 @@ from app.domain.entities.event_extension import (
     validate_extra_minutes,
 )
 from app.domain.exceptions.event_exceptions import (
+    BalanceAmountMismatchError,
     BalancePendingError,
     ExtensionPaymentMismatchError,
     InvalidEventStateError,
@@ -22,6 +23,16 @@ from app.domain.exceptions.resource_exceptions import ValidationError
 from app.domain.value_objects.event_status import EventStatus
 from app.domain.value_objects.money import Money
 from app.domain.value_objects.time_window import TimeWindow
+
+
+def _validate_verified_amount(amount: Money) -> None:
+    if (
+        not isinstance(amount, Money)
+        or amount.currency != "PEN"
+        or not amount.amount.is_finite()
+        or amount.amount < 0
+    ):
+        raise ValidationError("El saldo verificado debe ser un importe no negativo en PEN")
 
 
 @dataclass(kw_only=True)
@@ -90,13 +101,7 @@ class Event:
     def start(self, *, verified_pre_show_amount: Money, started_at: datetime) -> None:
         """Inicia con el total BALANCE verificado, sin acumular nuevamente el saldo."""
         self.validate_start_state()
-        if (
-            not isinstance(verified_pre_show_amount, Money)
-            or verified_pre_show_amount.currency != "PEN"
-            or not verified_pre_show_amount.amount.is_finite()
-            or verified_pre_show_amount.amount < 0
-        ):
-            raise ValidationError("El saldo verificado debe ser un importe no negativo en PEN")
+        _validate_verified_amount(verified_pre_show_amount)
         if self.advance_paid + verified_pre_show_amount < self.final_total_amount:
             raise BalancePendingError(
                 "Se requiere verificar el 100% del saldo de servicios y movilidad antes de iniciar."
@@ -108,6 +113,22 @@ class Event:
         self.pre_show_balance_paid = verified_pre_show_amount
         self.status = EventStatus.IN_PROGRESS
         self.actual_start_time = actual_start_time
+
+    def collect_balance_and_start(
+        self, *, verified_balance_amount: Money, collected_amount: Money, started_at: datetime
+    ) -> None:
+        """Exige cobrar exactamente el saldo pendiente e inicia con el total verificado."""
+        self.validate_start_state()
+        _validate_verified_amount(verified_balance_amount)
+        outstanding = self.final_total_amount - self.advance_paid - verified_balance_amount
+        if outstanding.amount <= 0:
+            raise InvalidEventStateError("El evento no tiene saldo pendiente por cobrar.")
+        if collected_amount != outstanding:
+            raise BalanceAmountMismatchError("El monto debe ser igual al saldo pendiente.")
+        self.start(
+            verified_pre_show_amount=verified_balance_amount + collected_amount,
+            started_at=started_at,
+        )
 
     @property
     def extended_time_window(self) -> TimeWindow:

@@ -1135,19 +1135,15 @@ Los usuarios `OPERADOR` solo ven y operan los eventos que tienen asignado su ele
   `403` (`forbidden`, sin asignación), `404` (`not-found`, evento inexistente
   dentro del alcance autorizado), `409` (`invalid-event-state`),
   `422` (`validation-error`, UUID/cuerpo inválidos).
-* **Dependencias provisionales:** la asignación del operador se consulta en
-  `crews` y `crew_assignments`. `FakePreShowPaymentVerificationAdapter` recibe un mapa `event_id -> Money`
-  con el total `BALANCE` verificado; sin entrada devuelve cero. La DI por defecto
-  usa un mapa vacío: no autoriza un evento con saldo pendiente, aunque
-  `events.pre_show_balance_paid` aparente estar pagado. Para una demostración o
-  test se inyecta un Fake configurado mediante `get_pre_show_payment_verification_port`;
-  no hay un endpoint para simular pagos.
-  E5 sustituirá el Fake por su lectura real de pagos `BALANCE` en `VERIFIED`.
-* **Límite de la entrega:** no crea pagos ni recibe evidencia; el flujo completo
-  de US-17 requiere los endpoints siguientes. `show_started_at` corresponde a
-  `/check-in-and-collect`, mientras esta ruta nueva expone `actual_start_time`.
+* **Verificación del saldo:** la asignación del operador se consulta en `crews`
+  y `crew_assignments`. El total verificado es la suma de los pagos `BALANCE` en
+  `VERIFIED` del evento; sin pagos es cero. `events.pre_show_balance_paid` no
+  sustituye esa lectura. La auditoría posterior (`FLAGGED`) no descuenta el cobro.
+* **Límite:** no crea pagos ni recibe evidencia. Con saldo pendiente se usa
+  `/check-in-and-collect`, que expone la hora de inicio como `show_started_at`;
+  esta ruta la expone como `actual_start_time`.
 
-#### `POST /events/{id}/arrive`
+#### `POST /events/{id}/arrive` — no implementado
 * **Descripción:** El personal registra su llegada al lugar del evento (`SCHEDULED` → `AWAITING_BALANCE`). A partir de este estado se habilita el cobro del saldo.
 * **Seguridad:** Roles `OPERADOR` (solo eventos propios), `ENCARGADO` o `SUPERADMIN`.
 * **Request Body:** vacío.
@@ -1155,23 +1151,23 @@ Los usuarios `OPERADOR` solo ven y operan los eventos que tienen asignado su ele
 * **Errores:** `409` (`invalid-event-state`; por ejemplo, el evento sigue en `AWAITING_SIGNATURE` porque el contrato no está firmado).
 
 #### `POST /events/{id}/check-in-and-collect`
-* **Descripción:** Registra el cobro in situ del saldo pendiente total (servicios + movilidad) antes de iniciar el show (RF-18, RN-06, PC-07). Crea un pago de concepto `BALANCE` directamente en `VERIFIED`, con `audit_status = UNREVIEWED` y la evidencia obligatoria, y pasa el evento de `AWAITING_BALANCE` a `IN_PROGRESS`. El show nunca queda bloqueado esperando a un encargado; la auditoría es posterior (`PATCH /payments/{id}/audit`).
-* **Seguridad:** Roles `OPERADOR` (solo eventos propios), `ENCARGADO` o `SUPERADMIN`.
+* **Descripción:** Registra el cobro in situ del saldo pendiente total (servicios + movilidad) e inicia el show en una sola operación (RF-18, RN-06, PC-07). Se admite desde `SCHEDULED` o `AWAITING_BALANCE`. Crea un pago `BALANCE` en `VERIFIED`, con `audit_status = UNREVIEWED` y evidencia obligatoria, y pasa el evento a `IN_PROGRESS`. La auditoría es posterior (`PATCH /payments/{id}/audit`). Sin saldo pendiente se usa `/start`.
+* **Seguridad:** `ENCARGADO` y `SUPERADMIN` para cualquier evento; `OPERADOR` solo con asignación.
 * **Content-Type:** `multipart/form-data`
 * **Form Data:**
-  * `amount`: `980.50` (debe completar exactamente el 100% del saldo pendiente).
+  * `amount`: `980.50`; positivo, con hasta dos decimales e igual al saldo pendiente. No se admiten cobros parciales ni divididos.
   * `payment_method`: `YAPE`, `PLIN`, `BANK_TRANSFER` o `CASH`.
-  * `evidence_file`: **obligatorio**. Fotografía de la pantalla de Yape/Plin o del efectivo recibido (JPEG, PNG o WebP; máximo 5 MB; tipo validado por contenido). En el móvil se captura con la cámara (`<input capture>`).
-  * `transaction_reference`: número de operación (opcional).
-  * `notes`: texto libre (opcional), por ejemplo `Cobrado completo al llegar al local.`
+  * `evidence_file`: **obligatorio** (JPEG, PNG o WebP; máximo 5 MiB; tipo validado por contenido).
+  * `transaction_reference`: opcional, de 1 a 60 caracteres y no solo espacios.
+  * No se aceptan campos adicionales.
 * **Response `201 Created`:**
   ```json
   {
-    "event_id": "evt-77a8...",
+    "event_id": "77a88888-8888-4888-8888-888888888888",
     "status": "IN_PROGRESS",
     "show_started_at": "2026-10-15T21:35:00Z",
     "payment": {
-      "payment_id": "pay-22b3...",
+      "payment_id": "22b33333-3333-4333-8333-333333333333",
       "concept": "BALANCE",
       "amount": 980.50,
       "validation_status": "VERIFIED",
@@ -1179,7 +1175,8 @@ Los usuarios `OPERADOR` solo ven y operan los eventos que tienen asignado su ele
     }
   }
   ```
-* **Errores:** `400` (`balance-amount-mismatch`, el monto no completa el saldo pendiente), `409` (`invalid-event-state`, el evento no está en `AWAITING_BALANCE`), `422` (`invalid-file`, `validation-error`, falta la evidencia).
+* **Errores:** `400` (`balance-amount-mismatch`), `401` (autenticación), `403` (`forbidden`, rol no permitido), `404` (`not-found`, inexistente o fuera del alcance del operador), `409` (`invalid-event-state`, estado incompatible, inicio previo o sin saldo pendiente), `422` (`invalid-file`, `validation-error`).
+* **Transacción:** el pago y el inicio se confirman juntos bajo bloqueo de la fila del evento; un envío repetido responde `409` sin crear un segundo pago. La evidencia se almacena antes de bloquear y se elimina si la operación falla; un commit incierto la conserva. El servidor obtiene la hora UTC y el usuario registrador del JWT.
 
 #### `POST /events/{id}/extensions`
 * **Descripción:** Registra extensiones de tiempo de show en caliente (RF-19, RN-07, PC-08). Crea un pago de concepto `EXTENSION` directamente en `VERIFIED` (`audit_status = UNREVIEWED`) con evidencia obligatoria, la extensión en `event_extensions` vinculada a ese pago, y pasa el evento a `EXTENDED`.

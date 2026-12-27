@@ -93,6 +93,34 @@ class EventExtensionResponse(BaseModel):
     payment: ExtensionPaymentResponse
 
 
+class BalanceCollectionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    amount: Decimal = Field(gt=0, max_digits=10, decimal_places=2)
+    payment_method: StaffPaymentMethod
+    transaction_reference: str | None = Field(default=None, min_length=1, max_length=60)
+    evidence_file: UploadFile
+
+
+class BalancePaymentResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    payment_id: UUID
+    concept: PaymentConcept
+    amount: ScheduleAmount
+    validation_status: PaymentValidationStatus
+    audit_status: PaymentAuditStatus
+
+
+class BalanceCollectionResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    event_id: UUID
+    status: EventStatus
+    show_started_at: AwareDatetime
+    payment: BalancePaymentResponse
+
+
 class SettleEventRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 

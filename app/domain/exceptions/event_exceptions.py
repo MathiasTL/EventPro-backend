@@ -17,3 +17,7 @@ class ExtensionPaymentMismatchError(DomainError):
 
 class EventResourceConflictError(DomainError):
     code = "extension-resource-conflict"
+
+
+class BalanceAmountMismatchError(DomainError):
+    code = "balance-amount-mismatch"

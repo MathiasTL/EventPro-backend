@@ -36,6 +36,9 @@ class IEventRepositoryPort(IEventOccupancyPort, IEventFinancialReadPort, Protoco
     async def save_start(self, event: Event) -> None:
         """Persiste estado, saldo verificado e inicio real en una transacción."""
 
+    async def save_balance_collection(self, event: Event, payment: Payment) -> None:
+        """Confirma el pago BALANCE y el inicio juntos; revierte si falla."""
+
     async def list_for_schedule(
         self, filters: EventScheduleFilters, *, event_ids: frozenset[UUID] | None = None
     ) -> Sequence[Event]:

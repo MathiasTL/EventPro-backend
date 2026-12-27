@@ -259,7 +259,7 @@
 * **Procesamiento:**
   1. Validar que el monto cobrado complete el 100% del saldo pendiente y que se adjunte la evidencia.
   2. Registrar el cobro como un pago de concepto `BALANCE` directamente en `VERIFIED` (sin esperar a un encargado), con `audit_status = UNREVIEWED`.
-  3. Actualizar estado del evento a `IN_PROGRESS` (desde `AWAITING_BALANCE`).
+  3. Actualizar estado del evento a `IN_PROGRESS` (desde `SCHEDULED` o `AWAITING_BALANCE`).
   4. El encargado audita el cobro después (`REVIEWED` o `FLAGGED`).
 * **Salidas:** Evento habilitado operativamente y registro contable de ingreso in-situ con su evidencia.
 * **Reglas Asociadas:** RN-06, PC-07, PC-12.
