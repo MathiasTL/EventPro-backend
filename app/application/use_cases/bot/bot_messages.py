@@ -37,6 +37,10 @@ ALREADY_PAID = (
     'comprobante y un encargado lo validará. Escribe "menú" para cotizar otro evento o '
     '"asesor" para hablar con un encargado.'
 )
+QUOTE_KEPT_RETRY = (
+    "Tuvimos un problema para responderte, pero tu cotización sigue guardada. Escríbeme de nuevo "
+    'en un momento o escribe "asesor" para hablar con un encargado.'
+)
 RECEIPT_REGISTERED = (
     "🧾 Recibimos tu comprobante. Un encargado lo validará y te confirmará la reserva."
 )

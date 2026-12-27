@@ -38,6 +38,8 @@ from tests.application.bot_support import (
     SAFARI,
     SELVA,
     BotHarness,
+    add_receipt_file,
+    receipt_attachment,
 )
 
 VOSEO = re.compile(
@@ -555,6 +557,83 @@ async def test_a_model_failure_after_creating_the_quote_hands_off_instead_of_res
     assert reply.endswith(texts.HANDOFF_ERROR)
     assert bot.messaging.statuses == [(CONVERSATION_ID, ConversationStatus.HUMAN)]
     assert not [log for log in logs if log["event"] == "bot_llm_fallback"]
+
+
+async def test_a_model_failure_after_starting_the_payment_keeps_it_and_accepts_the_receipt() -> (
+    None
+):
+    bot, model = _agent_bot(
+        call("create_quote", **QUOTE_ARGS),
+        say("Cotizado."),
+        call("pay_advance"),
+        say("Envía tu comprobante."),
+        LanguageModelError("timeout"),
+        say("Tienes hasta mañana para pagar."),
+    )
+    await bot.run("confirmo", "pagar")
+    before = await _agent_session(bot)
+
+    reply = await bot.say("¿hasta cuándo puedo pagar?", message_id="wamid-failed")
+
+    assert reply == texts.ALREADY_PAID
+    after = await _agent_session(bot)
+    assert (after.quote_id, after.payment_started) == (before.quote_id, True)
+    assert after.quote_details == before.quote_details
+    assert after.history == before.history
+    calls = len(model.calls)
+    assert await bot.say("¿hasta cuándo puedo pagar?", message_id="wamid-failed") == ""
+    assert len(model.calls) == calls  # un reintento del mismo mensaje no responde dos veces
+
+    # Cuando OpenAI se recupera, el agente sigue; y el comprobante se registra igual.
+    assert await bot.say("¿y ahora?") == "Tienes hasta mañana para pagar."
+    add_receipt_file(bot)
+    receipt = await bot.say("", attachments=[receipt_attachment()])
+    assert receipt == texts.RECEIPT_REGISTERED
+    assert [str(quote_id) for quote_id, _ in bot.register_receipt.registered] == [before.quote_id]
+
+
+async def test_the_receipt_is_accepted_right_after_a_model_failure() -> None:
+    bot, _ = _agent_bot(
+        call("create_quote", **QUOTE_ARGS),
+        say("Cotizado."),
+        call("pay_advance"),
+        say("Envía tu comprobante."),
+        LanguageModelError("timeout"),
+    )
+    await bot.run("confirmo", "pagar", "ya pagué")
+    add_receipt_file(bot)
+
+    reply = await bot.say("", attachments=[receipt_attachment()])
+
+    assert reply == texts.RECEIPT_REGISTERED
+    assert len(bot.register_receipt.registered) == 1
+
+
+async def test_a_model_failure_with_a_quote_keeps_it_and_lets_the_client_pay_later() -> None:
+    bot, _ = _agent_bot(
+        call("create_quote", **QUOTE_ARGS),
+        say("Cotizado."),
+        LanguageModelError("timeout"),
+        call("pay_advance"),
+        say("Envía tu comprobante."),
+    )
+    await bot.say("confirmo")
+    quote_id = (await _agent_session(bot)).quote_id
+
+    assert await bot.say("pagar") == texts.QUOTE_KEPT_RETRY
+
+    assert (await _agent_session(bot)).quote_id == quote_id
+    assert "Yape" in await bot.say("pagar")
+    assert (await _agent_session(bot)).payment_started is True
+
+
+async def test_typing_menu_during_a_model_failure_still_starts_a_new_quote() -> None:
+    bot, _ = _agent_bot(
+        call("create_quote", **QUOTE_ARGS), say("Cotizado."), LanguageModelError("timeout")
+    )
+    await bot.say("confirmo")
+
+    assert (await bot.say("menú")).startswith("¡Hola! 👋 Te saludamos de La Tremenda")
 
 
 # --- Elegibilidad y duplicados ---------------------------------------------------------------

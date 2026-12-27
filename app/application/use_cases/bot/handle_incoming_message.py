@@ -6,7 +6,8 @@ o si OpenAI falla o agota el tiempo (``bot_llm_fallback``), responde el motor de
 avanza por pasos lineales con menús numerados (US-01 a US-03, US-05); al terminar se crea la
 cotización y se encola su resumen en la misma transacción (US-07, spec 08 sección 2.4). Ante
 un error de negocio reacciona según la spec 08 sección 2.3, y deriva a un encargado cuando el
-cliente lo pide, no se le entiende dos veces seguidas o algo falla (US-27).
+cliente lo pide, no se le entiende dos veces seguidas o algo falla (US-27). Si OpenAI falla cuando
+ya hay una cotización o un pago en curso, no se pasa a los menús: se conserva la sesión.
 
 No confirma por su cuenta: cada turno abre una unidad de trabajo que confirma al salir sin
 error. Los logs llevan identificadores y pasos, nunca el texto del cliente, nombres ni teléfonos.
@@ -188,6 +189,8 @@ class HandleIncomingMessage:
             outcome = await self._run_agent(message, agent_session)
             if outcome is not None:
                 return outcome
+            if agent_session.quote_id is not None and not asks_to_restart(normalized):
+                return await self._keep_quote(message, agent_session)
             # Respaldo: el motor de menús empieza desde el principio para esta conversación.
             return await self._run(message, BotSession(), self._begin, text, normalized)
         if session is None or asks_to_restart(normalized):
@@ -263,6 +266,21 @@ class HandleIncomingMessage:
                 summary=agent_summary(session),
             )
             return GatewayEventOutcome.APPLIED
+        session.last_message_id = message.external_message_id
+        await self._sessions.save(message.conversation_id, session.to_dict())
+        return GatewayEventOutcome.APPLIED
+
+    async def _keep_quote(
+        self, message: IncomingClientMessage, session: AgentSession
+    ) -> GatewayEventOutcome:
+        """El modelo falló con una cotización o un pago en curso: no se reinicia la conversación.
+
+        Conserva la sesión del agente para que siga reconociendo el comprobante y retome en el
+        siguiente mensaje.
+        """
+
+        reply = texts.ALREADY_PAID if session.payment_started else texts.QUOTE_KEPT_RETRY
+        await self._reply_alone(message, reply)
         session.last_message_id = message.external_message_id
         await self._sessions.save(message.conversation_id, session.to_dict())
         return GatewayEventOutcome.APPLIED
