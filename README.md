@@ -10,22 +10,26 @@
 > Automatización de cotizaciones por WhatsApp y control operativo para una promotora de eventos en Lima, Perú — Hora Loca, DJ, ambientación, toldos y muñecos gigantes.
 
 [![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/downloads/)
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.110+-009688.svg)](https://fastapi.tiangolo.com/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.121+-009688.svg)](https://fastapi.tiangolo.com/)
 [![PostgreSQL 16](https://img.shields.io/badge/PostgreSQL-16-336791.svg)](https://www.postgresql.org/)
 [![Redis 7](https://img.shields.io/badge/Redis-7-DC382D.svg)](https://redis.io/)
 [![Docker](https://img.shields.io/badge/Docker-Compose-2496ED.svg)](https://docs.docker.com/compose/)
 [![Conventional Commits](https://img.shields.io/badge/Conventional%20Commits-1.0.0-FE5196.svg)](https://www.conventionalcommits.org/)
 
 > [!NOTE]
-> **Estado: implementación en curso.** El backend existe en `app/`, con autenticación, usuarios, auditoría y módulos comerciales. La entrega de contratos PDF, contingencia manual y API de firma está descrita en la [especificación E2](Docs/02-arquitectura/09-spec-e2-contratos-pdf.md). Diego confirma las pruebas de la entrega; siguen pendientes la firma real con certificado/gateway, la revisión y el despliegue. Diseño, SRS y contratos API están en [`Docs/`](Docs/README.md).
+> **Proyecto académico desarrollado en equipo.** La promotora es un escenario ficticio. El flujo principal funciona de punta a punta: el cliente cotiza por WhatsApp, envía el comprobante del adelanto, un encargado lo valida y el contrato se firma con un código OTP. Las funciones que faltan están en [Estado del proyecto](#-estado-del-proyecto).
+
+**Demo:** [plataforma](https://eventpro-frontend-two.vercel.app) · [sitio del cliente](https://eventpro-frontend-two.vercel.app/la-tremenda) · **Frontend:** [EventPro-frontend](https://github.com/MathiasTL/EventPro-frontend)
 
 ---
 
 ## ✨ ¿Qué resuelve?
 
-- **Cotización en segundos por WhatsApp:** saludo + catálogo + extras en < 1.5 s, sin depender de un encargado.
-- **Control operativo real:** 12 procesos de control (disponibilidad, choques de elenco, movilidad, adelantos, PDFs).
-- **Seguridad por rol:** RBAC + JWT + OWASP desde el día uno.
+- **Cotización por WhatsApp:** un agente conversacional muestra el catálogo, reúne los datos del evento y calcula el total; si el modelo de lenguaje falla, responde un motor de menús.
+- **Control humano en los pagos:** el bot recibe el comprobante y deriva la conversación; una persona valida el adelanto antes de reservar la fecha.
+- **Contratos con firma electrónica:** PDF generado desde la cotización, enlace de un solo uso y código OTP.
+- **Operación en un solo lugar:** disponibilidad, inventario, sobrecupo, cronograma, auditoría y dashboard.
+- **Seguridad por rol:** RBAC, JWT con rotación de refresh token, límite de peticiones y límite de tamaño del cuerpo.
 
 Empieza por la visión de negocio: [Visión, Alcance y Actores](Docs/01-requisitos/01-vision-alcance-y-actores.md) · [Historias US-01 a US-32](Docs/01-requisitos/05-historias-de-usuario.md)
 
@@ -40,15 +44,16 @@ Empieza por la visión de negocio: [Visión, Alcance y Actores](Docs/01-requisit
 | Auth y seguridad | PyJWT (JWT), pwdlib (Argon2id), slowapi (rate limiting), filetype (MIME real) | [`requirements.txt`](requirements.txt), [ADR-09](Docs/02-arquitectura/04-adr-decisiones-arquitectura.md) |
 | Firma electrónica | pyHanko (PAdES) + certificado PKCS#12 | [ADR-07](Docs/02-arquitectura/04-adr-decisiones-arquitectura.md) |
 | Calidad | pytest + pytest-asyncio + pytest-cov, ruff, mypy, Testcontainers | [`requirements-dev.txt`](requirements-dev.txt) |
+| Agente conversacional | OpenAI, con motor de menús como respaldo | [`requirements.txt`](requirements.txt) |
 | Integraciones | Chatwoot (gateway de mensajería) + WhatsApp Cloud API v20. El cálculo de rutas usa un estimador simulado de distancia fija; aún no hay un proveedor de mapas conectado | [`.env.example`](.env.example), [Spec del gateway](Docs/02-arquitectura/05-spec-chatwoot-gateway.md) |
 | Infra local | Docker multi-stage + Compose (api, worker, db, redis); opcionales: Chatwoot y proxy Caddy | [`Dockerfile`](Dockerfile), [`docker-compose.yml`](docker-compose.yml), [`docker-compose.chatwoot.yml`](docker-compose.chatwoot.yml), [`docker-compose.proxy.yml`](docker-compose.proxy.yml) |
 
 ## 🏛️ Arquitectura en 30 segundos
 
 - **Backend:** Arquitectura Hexagonal (Domain · Application · Ports · Adapters) en FastAPI → [ver diseño](Docs/02-arquitectura/02-backend-arquitectura-hexagonal.md)
-- **Frontend (web):** Feature-Sliced Design v2.1, mobile-first para operador y cliente; vive en un repositorio hermano (`../frontend`) → [ver diseño](Docs/02-arquitectura/03-frontend-arquitectura-fsd.md)
+- **Frontend (web):** Feature-Sliced Design v2.1, mobile-first para operador y cliente; vive en el repositorio [EventPro-frontend](https://github.com/MathiasTL/EventPro-frontend) → [ver diseño](Docs/02-arquitectura/03-frontend-arquitectura-fsd.md)
 - **Sistema:** Diagramas C4 (Contexto, Contenedores, Componentes) → [ver C4](Docs/02-arquitectura/01-diseno-arquitectonico-c4.md)
-- **Decisiones:** ADR-01 a ADR-09 → [ver ADRs](Docs/02-arquitectura/04-adr-decisiones-arquitectura.md)
+- **Decisiones:** ADR-01 a ADR-11 → [ver ADRs](Docs/02-arquitectura/04-adr-decisiones-arquitectura.md)
 
 ## 🚀 Inicio rápido
 
@@ -57,7 +62,7 @@ Empieza por la visión de negocio: [Visión, Alcance y Actores](Docs/01-requisit
 - Docker y Docker Compose
 - Python 3.12+ (solo si desarrollarás sin contenedor)
 
-### 1. Levantar lo que hoy sí funciona (infra)
+### 1. Levantar los servicios
 
 ```bash
 # 1. Variables de entorno (completa los secretos de .env)
@@ -85,12 +90,9 @@ docker compose exec redis redis-cli ping
 curl -s http://localhost:8000/health
 ```
 
-> [!IMPORTANT]
-> Los servicios `api` y `worker` ejecutan `app.main:app` y `WorkerSettings` (ver [`Dockerfile`](Dockerfile) y [`docker-compose.yml`](docker-compose.yml)). Como `app/` aún no existe, esos contenedores reiniciarán hasta el scaffold. `db` y `redis` sí quedan operativos — es el comportamiento esperado en esta fase.
-
 Para producción o staging, sin recarga ni código montado: `docker compose -f docker-compose.yml up -d --build`. Chatwoot (`docker-compose.chatwoot.yml`) y el proxy HTTPS del servidor (`docker-compose.proxy.yml`) son archivos Compose opcionales que se combinan con el base; detalle y comandos en [Docker e infraestructura local](Docs/05-operaciones/02-docker-e-infraestructura-local.md#4-archivos-compose-y-combinaciones).
 
-### 2. Cuando exista `app/` (objetivo inmediato)
+### 2. Preparar la base de datos
 
 ```bash
 # Migraciones
@@ -108,32 +110,24 @@ API: `http://localhost:8000` · Swagger: `http://localhost:8000/docs`
 
 ## 📁 Estructura
 
-**Hoy (real):**
-
 ```text
 .
-├── Dockerfile / docker-compose.yml / docker-compose.override.yml
-├── docker-compose.chatwoot.yml / docker-compose.proxy.yml / chatwoot.env.example / deploy/Caddyfile
-├── requirements.txt / requirements-dev.txt
-├── .env.example / .gitignore / .dockerignore
-├── secrets/       # Certificado .p12 local (no versionado)
-├── Docs/          # SRS + arquitectura + datos + API + operaciones
-└── README.md
-```
-
-**Objetivo (según arquitectura hexagonal):**
-
-```text
-app/
-├── core/                   # Configuración, logging estructurado, seguridad
-├── domain/                 # Entidades, value objects, reglas de negocio
-├── application/            # Casos de uso y puertos (input/output)
-├── infrastructure/
-│   ├── adapters/
-│   │   ├── primary/        # web (routers FastAPI), webhooks, jobs (arq)
-│   │   └── secondary/      # persistence (modelos, Alembic, seed), whatsapp, maps, pdf, signature, storage, cache
-│   └── di/                 # Inyección de dependencias
-└── main.py
+├── app/
+│   ├── core/               # Configuración, logging estructurado, seguridad
+│   ├── domain/             # Entidades, value objects, reglas de negocio
+│   ├── application/        # Casos de uso, DTO y puertos (input/output)
+│   ├── infrastructure/
+│   │   ├── adapters/
+│   │   │   ├── primary/    # web (routers FastAPI), webhooks, jobs (arq)
+│   │   │   └── secondary/  # persistence, external_services, documents, signature, storage, cache, queue…
+│   │   └── di/             # Inyección de dependencias
+│   └── main.py
+├── alembic/                # Migraciones
+├── tests/                  # Pruebas unitarias y de integración
+├── deploy/Caddyfile        # Proxy HTTPS del servidor
+├── docker-compose*.yml     # Base, desarrollo, Chatwoot y proxy
+├── secrets/                # Certificado .p12 local (no versionado)
+└── Docs/                   # Requisitos, arquitectura, datos, API y operaciones
 ```
 
 Detalle completo: [Backend hexagonal](Docs/02-arquitectura/02-backend-arquitectura-hexagonal.md) · [DER](Docs/03-datos/01-diagrama-entidad-relacion.md) · [Diccionario](Docs/03-datos/02-diccionario-de-datos.md)
@@ -145,7 +139,7 @@ Detalle completo: [Backend hexagonal](Docs/02-arquitectura/02-backend-arquitectu
 | Fase | Contenido | Estado |
 | :--- | :--- | :---: |
 | 01 Requisitos | RF-01→RF-32, RNF, reglas, US-01→US-32 | ✅ |
-| 02 Arquitectura | C4, Hexagonal, FSD, ADR-01→ADR-09 | ✅ |
+| 02 Arquitectura | C4, Hexagonal, FSD, ADR-01→ADR-11 | ✅ |
 | 03 Datos | DER, diccionario, Alembic + seeds | ✅ |
 | 04 API | Endpoints REST v1, RBAC + JWT + OWASP | ✅ |
 | 05 Operaciones | `.env`, Docker, Git + DoD | ✅ |
@@ -160,6 +154,7 @@ Agrupado desde [`.env.example`](.env.example) — detalle en [guía de entorno](
 | Postgres | `POSTGRES_*`, `DATABASE_URL` (asyncpg) |
 | Redis | `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD`, `REDIS_DB` |
 | Chatwoot (gateway) | `CHATWOOT_BASE_URL`, `CHATWOOT_ACCOUNT_ID`, `CHATWOOT_INBOX_ID`, `CHATWOOT_BOT_TOKEN`, `CHATWOOT_AGENT_TOKEN`, `CHATWOOT_WEBHOOK_SECRET`, `CHATWOOT_TIMEOUT_SECONDS`, `CHATWOOT_CONNECT_TIMEOUT_SECONDS`, `CHATWOOT_TEMPLATE_LANGUAGE`, `CHATWOOT_TEMPLATE_CATEGORY`. Con `CHATWOOT_BASE_URL` definida se usa el adaptador real; sin ella, el simulado (solo `development` y `test`). En `staging` y `production` las seis primeras son obligatorias. Las credenciales de Meta se configuran dentro de Chatwoot; en `chatwoot.env.example` van los secretos propios de Chatwoot |
+| Agente conversacional | `OPENAI_API_KEY`, `OPENAI_MODEL`, `OPENAI_TIMEOUT_SECONDS`. Sin clave, el bot responde solo con el motor de menús |
 | Maps (pendiente) | `GOOGLE_MAPS_API_KEY`: reservada para una integración futura; la aplicación no la usa todavía. `PROMOTORA_BASE_LATITUDE/LONGITUDE` |
 | Negocio | `SIMULTANEOUS_SHOWS_THRESHOLD=3`, `ADVANCE_DEADLINE_HOURS=24`, `AVAILABILITY_RECHECK_MINUTES=60`, `MOBILITY_MARGIN_PERCENT=15`, `ADVANCE_PERCENT=10`, `TRANSIT_REST_BUFFER_MINUTES=30` |
 | Almacenamiento | `STORAGE_BACKEND`, `LOCAL_STORAGE_PATH` |
@@ -172,26 +167,29 @@ Agrupado desde [`.env.example`](.env.example) — detalle en [guía de entorno](
 ```bash
 python3.12 -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt   # runtime + pruebas y calidad
-pytest                 # tests + asyncio + cobertura
+pytest                 # unitarias + integración (requiere Docker y Redis en localhost:6379)
 ruff check .           # lint
-mypy .                 # tipos
+mypy app               # tipos
 ```
 
-Flujo: `main` (estable) ← `develop` (integración) ← ramas de trabajo con prefijo `feat/`, `fix/`, `docs/`, `build/` o `chore/`. Commits en [Conventional Commits](https://www.conventionalcommits.org/) y DoD definidos en [gobernanza Git](Docs/05-operaciones/03-gobernanza-git-y-calidad-dod.md).
+El CI ejecuta lint, formato, tipos y pruebas con una cobertura mínima del 75 %. `main` es la rama estable; los cambios se preparan en ramas con prefijo `feat/`, `fix/` o `docs/` y usan [Conventional Commits](https://www.conventionalcommits.org/).
 
-## 🗺️ Roadmap
+## 🗺️ Estado del proyecto
 
-- [x] Fase Diseño / Definition of Ready (SRS + arquitectura + datos + API)
-- [x] Setup base Docker (FastAPI + Postgres + Redis)
-- [x] Scaffold `app/` hexagonal + `main:app` + Alembic init
-- [x] MVP WhatsApp (US-01→US-05) + RBAC + PDFs
+**Disponible**
 
-## 🤝 Contribuir
+- [x] Cotización por WhatsApp, derivación a un encargado y bandeja de conversaciones
+- [x] Adelantos: registro de comprobante, validación y aprobación de sobrecupo
+- [x] Contratos PDF con firma por enlace y código OTP
+- [x] Catálogo, inventario, reservas manuales, cronograma y dashboard
+- [x] Autenticación, roles y auditoría
 
-1. Crea rama desde `develop`: `feat/<scope>-<descripcion>` (ej. `feat/whatsapp-webhook`)
-2. Abre PR hacia `develop` con descripción + tests
-3. Solo `develop` → `main` cuando pase DoD
+**Pendiente**
+
+- [ ] Proveedor de mapas real para calcular la movilidad (hoy usa una distancia fija)
+- [ ] Cobro del saldo, necesario para iniciar y liquidar eventos con saldo pendiente
+- [ ] Asignación de elencos a eventos desde la plataforma
 
 ---
 
-📄 **Licencia:** por definir (no hay `LICENSE` aún). · 📬 **Contacto:** equipo EventPro — abre un issue para dudas de negocio o arquitectura.
+📄 **Licencia:** por definir. · 👥 **Autores:** [contribuidores del proyecto](https://github.com/MathiasTL/EventPro-backend/graphs/contributors)
