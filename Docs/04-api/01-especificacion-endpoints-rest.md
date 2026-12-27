@@ -16,6 +16,7 @@
 * **Listados paginados:** los listados marcados como *paginado* aceptan `page` (por defecto `1`) y `page_size` (por defecto `20`, máximo `100`) y responden `{"items": [...], "page": 1, "page_size": 20, "total": 135}`.
 * **Montos:** números decimales en Soles (PEN) con dos decimales.
 * **Subida de archivos:** máximo **5 MB** por archivo. El tipo se valida por contenido (*magic bytes*), no solo por la extensión ni por la cabecera `Content-Type`. Comprobantes de adelanto: JPEG, PNG, WebP o PDF. Evidencias de cobro in situ: solo imagen (JPEG, PNG o WebP). Un archivo inválido responde `422` con el tipo de error `invalid-file`.
+* **Tamaño de la petición:** ningún cuerpo puede superar **8 MiB**. El límite se aplica antes de leer el cuerpo y de autenticar; al superarlo se responde `413` con el tipo de error `payload-too-large`.
 * **Respuestas de Error:** Estandarizadas bajo la norma **RFC 7807 (Problem Details)**, con `Content-Type: application/problem+json`:
   ```json
   {
@@ -1566,6 +1567,7 @@ Todos los errores usan `Content-Type: application/problem+json` con los campos `
 | :--- | :---: | :--- |
 | `validation-error` | `422` | El cuerpo, los parámetros o los campos del formulario no cumplen el esquema o las reglas de formato. Incluye la lista de campos inválidos. |
 | `invalid-file` | `422` | El archivo supera 5 MB, o su contenido no corresponde a un tipo permitido para ese endpoint. |
+| `payload-too-large` | `413` | El cuerpo de la petición supera 8 MiB. |
 | `invalid-credentials` | `401` | Correo o contraseña incorrectos, o refresh token inválido, revocado o vencido. |
 | `user-inactive` | `403` | El usuario está desactivado (`is_active = false`). |
 | `forbidden` | `403` | El rol no tiene permiso para el endpoint (ver Matriz RBAC). |

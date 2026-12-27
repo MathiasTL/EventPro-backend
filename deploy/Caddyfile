@@ -35,6 +35,10 @@ api.{$EVENTPRO_DOMAIN} {
 	}
 
 	handle {
+		# Primera barrera; la API aplica ademas su propio limite de 8 MiB con respuesta problem+json.
+		request_body {
+			max_size 10MiB
+		}
 		reverse_proxy api:8000 {
 			# SSE (GET /conversations/stream): enviar cada evento sin almacenarlo en buffer.
 			flush_interval -1

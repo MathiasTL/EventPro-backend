@@ -8,6 +8,7 @@ from fastapi.responses import Response
 from app.core.config import get_settings
 from app.core.logging import configure_logging
 from app.infrastructure.adapters.primary.web import auth_router, health_router
+from app.infrastructure.adapters.primary.web.body_limit import BodySizeLimitMiddleware
 from app.infrastructure.adapters.primary.web.problem import install_exception_handlers
 from app.infrastructure.adapters.primary.web.rate_limit import install_rate_limit
 from app.infrastructure.adapters.primary.web.v1 import (
@@ -55,6 +56,8 @@ def create_app() -> FastAPI:
         version="0.1.0",
         lifespan=lifespan,
     )
+    # Dentro de CORS: el panel puede leer el 413 y el corte ocurre antes de validar la sesión.
+    application.add_middleware(BodySizeLimitMiddleware)
     application.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
