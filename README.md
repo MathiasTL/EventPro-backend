@@ -156,7 +156,7 @@ Agrupado desde [`.env.example`](.env.example) — detalle en [guía de entorno](
 | Chatwoot (gateway) | `CHATWOOT_BASE_URL`, `CHATWOOT_ACCOUNT_ID`, `CHATWOOT_INBOX_ID`, `CHATWOOT_BOT_TOKEN`, `CHATWOOT_AGENT_TOKEN`, `CHATWOOT_WEBHOOK_SECRET`, `CHATWOOT_TIMEOUT_SECONDS`, `CHATWOOT_CONNECT_TIMEOUT_SECONDS`, `CHATWOOT_TEMPLATE_LANGUAGE`, `CHATWOOT_TEMPLATE_CATEGORY`. Con `CHATWOOT_BASE_URL` definida se usa el adaptador real; sin ella, el simulado (solo `development` y `test`). En `staging` y `production` las seis primeras son obligatorias. Las credenciales de Meta se configuran dentro de Chatwoot; en `chatwoot.env.example` van los secretos propios de Chatwoot |
 | Agente conversacional | `OPENAI_API_KEY`, `OPENAI_MODEL`, `OPENAI_TIMEOUT_SECONDS`. Sin clave, el bot responde solo con el motor de menús |
 | Maps (pendiente) | `GOOGLE_MAPS_API_KEY`: reservada para una integración futura; la aplicación no la usa todavía. `PROMOTORA_BASE_LATITUDE/LONGITUDE` |
-| Negocio | `SIMULTANEOUS_SHOWS_THRESHOLD=3`, `ADVANCE_DEADLINE_HOURS=24`, `AVAILABILITY_RECHECK_MINUTES=60`, `MOBILITY_MARGIN_PERCENT=15`, `ADVANCE_PERCENT=10`, `TRANSIT_REST_BUFFER_MINUTES=30` |
+| Negocio | `SIMULTANEOUS_SHOWS_THRESHOLD=3`, `ADVANCE_DEADLINE_HOURS=24`, `AVAILABILITY_RECHECK_MINUTES=60`, `MOBILITY_MARGIN_PERCENT=15`, `ADVANCE_PERCENT=10`, `TRANSIT_REST_BUFFER_MINUTES=30`, `CREW_TRANSIT_MINUTES=40` |
 | Almacenamiento | `STORAGE_BACKEND`, `LOCAL_STORAGE_PATH` |
 | Firma electrónica | `SIGNATURE_PKCS12_PATH`, `SIGNATURE_PKCS12_PASSWORD`, `SIGNATURE_TSA_URL`, `SIGNATURE_LINK_TTL_HOURS`, `SIGNATURE_OTP_TTL_MINUTES`, `SIGNATURE_OTP_MAX_ATTEMPTS`, `SIGNATURE_OTP_PROOF_TTL_MINUTES` |
 | Pagos (bot) | `PAYMENT_YAPE_NUMBER`, `PAYMENT_PLIN_NUMBER`, `PAYMENT_BANK_NAME`, `PAYMENT_BANK_ACCOUNT`, `PAYMENT_BANK_CCI`, `PAYMENT_ACCOUNT_HOLDER` |
@@ -184,11 +184,11 @@ El CI ejecuta lint, formato, tipos y pruebas con una cobertura mínima del 75 %.
 - [x] Catálogo, inventario, reservas manuales, cronograma y dashboard
 - [x] Autenticación, roles y auditoría
 - [x] Cobro del saldo pre-show con evidencia e inicio del evento
+- [x] Asignación de elencos a eventos desde el panel y vinculación de cada elenco con su operador (el traslado entre shows es fijo: 40 minutos más 30 de descanso; no usa mapas)
 
 **Pendiente**
 
 - [ ] Proveedor de mapas real para calcular la movilidad (hoy usa una distancia fija)
-- [ ] Asignación de elencos a eventos desde la plataforma
 
 ---
 

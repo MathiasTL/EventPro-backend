@@ -90,6 +90,10 @@ from app.application.use_cases.contract.create_manual_contract import CreateManu
 from app.application.use_cases.contract.ensure_quote_event import EnsureQuoteEvent
 from app.application.use_cases.contract.manage_contracts import ManageContracts
 from app.application.use_cases.contract.sign_contract import SignContract
+from app.application.use_cases.crew.assign_crew import (
+    AssignCrewUseCase,
+    RemoveCrewAssignmentUseCase,
+)
 from app.application.use_cases.crew.manage_crews import ManageCrewsUseCase
 from app.application.use_cases.crew.override_transit_interval import (
     OverrideCrewTransitIntervalUseCase,
@@ -952,6 +956,29 @@ def get_override_crew_transit_interval_use_case(
         get_crew_assignment_repository(session),
         sqlalchemy_event_repository.SqlAlchemyEventRepository(session),
         get_audit_service(),
+    )
+
+
+def get_assign_crew_use_case(
+    session: Annotated[AsyncSession, Depends(get_overrides_write_session, scope="function")],
+) -> AssignCrewUseCase:
+    settings = get_settings()
+    travel = TravelIntervalService(settings.transit_rest_buffer_minutes)
+    return AssignCrewUseCase(
+        sqlalchemy_crew_assignment_repository.SqlAlchemyCrewAssignmentRepository(session),
+        sqlalchemy_event_repository.SqlAlchemyEventRepository(session),
+        # La auditoría comparte la transacción de la asignación.
+        AuditService(SessionAuditRecorder(session)),
+        default_interval_minutes=travel.required_interval_minutes(settings.crew_transit_minutes),
+    )
+
+
+def get_remove_crew_assignment_use_case(
+    session: Annotated[AsyncSession, Depends(get_overrides_write_session, scope="function")],
+) -> RemoveCrewAssignmentUseCase:
+    return RemoveCrewAssignmentUseCase(
+        sqlalchemy_crew_assignment_repository.SqlAlchemyCrewAssignmentRepository(session),
+        sqlalchemy_event_repository.SqlAlchemyEventRepository(session),
     )
 
 

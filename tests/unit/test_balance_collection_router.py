@@ -4,7 +4,10 @@ import httpx
 import pytest
 
 from app.application.use_cases.event.collect_event_balance import CollectEventBalanceUseCase
+from app.application.use_cases.event.get_event_schedule import GetEventScheduleUseCase
+from app.application.use_cases.event.register_event_extension import RegisterEventExtensionUseCase
 from app.application.use_cases.event.settle_event import SettleEventUseCase
+from app.application.use_cases.event.start_event import StartEventUseCase
 from app.core.config import get_settings
 from app.core.security import create_access_token
 from app.domain.value_objects.event_status import EventStatus
@@ -12,6 +15,7 @@ from app.domain.value_objects.role import Role
 from app.infrastructure.adapters.primary.web.deps import get_auth_context
 from app.infrastructure.adapters.secondary.external_services.fake_schedule_adapters import (
     FakeCrewScheduleReadAdapter,
+    FakeQuoteScheduleReadAdapter,
 )
 from app.infrastructure.adapters.secondary.persistence.repositories.sqlalchemy_pre_show_payment_verification import (  # noqa: E501
     SqlAlchemyPreShowPaymentVerification,
@@ -194,3 +198,45 @@ def test_dependencies_read_payments_through_the_request_session():
     )
     assert isinstance(payments, SqlAlchemyPreShowPaymentVerification)
     assert payments._session is use_case._events._session is session
+
+
+async def test_unassigned_operator_gets_empty_agenda_but_cannot_operate(setup, tmp_path):
+    app, event, repo, storage = setup
+    crews = FakeCrewScheduleReadAdapter()
+    clock = FixedClock()
+    payments = RepositoryPayments(repo)
+    app.dependency_overrides.update(
+        {
+            containers.get_event_schedule_use_case: lambda: GetEventScheduleUseCase(
+                repo, FakeQuoteScheduleReadAdapter(), crews
+            ),
+            containers.get_start_event_use_case: lambda: StartEventUseCase(
+                repo, payments, crews, clock
+            ),
+            containers.get_collect_event_balance_use_case: lambda: CollectEventBalanceUseCase(
+                repo, payments, storage, crews, clock
+            ),
+            containers.get_register_event_extension_use_case: lambda: RegisterEventExtensionUseCase(
+                repo, storage, crews, clock
+            ),
+            containers.get_settle_event_use_case: lambda: SettleEventUseCase(repo, crews, clock),
+        }
+    )
+    headers = auth(Role.OPERADOR)
+    base = f"/api/v1/events/{event.id}"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        agenda = await client.get("/api/v1/events/schedule", headers=headers)
+        assert (agenda.status_code, agenda.json()) == (200, [])
+        assert (await client.post(f"{base}/start", headers=headers)).status_code == 403
+        assert (await client.post(f"{base}/settle", headers=headers)).status_code == 404
+        extension = await client.post(
+            f"{base}/extensions",
+            headers=headers,
+            data={"extra_minutes": "30", "agreed_rate": "100", "payment_method": "YAPE"},
+            files={"evidence_file": ("photo.png", PNG_BYTES, "image/png")},
+        )
+        assert extension.status_code == 404
+    assert (await collect(app, event.id, headers=headers)).status_code == 404
+    assert repo.loads == repo.payments == evidence_files(tmp_path) == []

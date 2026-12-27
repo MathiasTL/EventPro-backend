@@ -31,6 +31,7 @@ class QuoteScheduleDTO:
 
 @dataclass(frozen=True)
 class CrewScheduleDTO:
+    assignment_id: UUID
     crew_id: UUID
     leader_name: str
 

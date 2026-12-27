@@ -27,6 +27,7 @@ ScheduleAmount = Annotated[
 class CrewScheduleResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
+    assignment_id: UUID
     crew_id: UUID
     leader_name: str
 

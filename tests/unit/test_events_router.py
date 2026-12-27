@@ -114,15 +114,15 @@ async def test_schedule_requires_authentication(
     assert response.headers["content-type"].startswith("application/problem+json")
 
 
-async def test_operator_without_assignments_gets_403(web_app: FastAPI) -> None:
+async def test_operator_without_assignments_gets_an_empty_agenda(web_app: FastAPI) -> None:
     response = await request(web_app, headers=authorization(Role.OPERADOR))
-    assert response.status_code == 403
-    assert "asignación activa" in response.json()["detail"]
+    assert response.status_code == 200
+    assert response.json() == []
 
 
 async def test_operator_only_sees_assigned_events_and_real_fake_details(web_app: FastAPI) -> None:
     other = make_event()
-    crew = CrewScheduleDTO(crew_id=uuid4(), leader_name="Luis Torres")
+    crew = CrewScheduleDTO(assignment_id=uuid4(), crew_id=uuid4(), leader_name="Luis Torres")
     web_app.dependency_overrides[get_event_schedule_use_case] = lambda: GetEventScheduleUseCase(
         FakeEventRepository([EVENT, other]),
         FakeQuoteScheduleReadAdapter(
@@ -139,7 +139,11 @@ async def test_operator_only_sees_assigned_events_and_real_fake_details(web_app:
     assert response.json()[0]["event_id"] == str(EVENT.id)
     assert response.json()[0]["client_name"] == "Carlos Rodríguez"
     assert response.json()[0]["crews"] == [
-        {"crew_id": str(crew.crew_id), "leader_name": "Luis Torres"}
+        {
+            "assignment_id": str(crew.assignment_id),
+            "crew_id": str(crew.crew_id),
+            "leader_name": "Luis Torres",
+        }
     ]
 
 

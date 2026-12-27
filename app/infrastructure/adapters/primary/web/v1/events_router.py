@@ -17,7 +17,6 @@ from app.application.ports.input.event_extension_port import (
 from app.application.ports.input.event_schedule_port import IGetEventSchedulePort
 from app.application.ports.input.event_start_port import IStartEventPort
 from app.application.use_cases.event.access_errors import EventRoleForbiddenError
-from app.application.use_cases.event.get_event_schedule import ScheduleAssignmentRequiredError
 from app.application.use_cases.event.start_event import EventAccessDeniedError
 from app.domain.exceptions.event_exceptions import (
     BalanceAmountMismatchError,
@@ -63,13 +62,12 @@ _EMPTY_SETTLE_REQUEST = SettleEventRequest()
     summary="Consultar el cronograma de eventos",
     description=(
         "Filtros inclusivos por fechas y estado. Los datos de cliente, paquete y temática "
-        "provienen de la cotización; los elencos, de sus asignaciones. OPERADOR requiere "
-        "un elenco activo asignado. "
+        "provienen de la cotización; los elencos, de sus asignaciones. OPERADOR solo ve "
+        "los eventos de su elenco activo; sin asignaciones recibe una lista vacía. "
         "district, theme_id y crew_id se incorporarán en una entrega posterior."
     ),
     responses={
         401: {"description": "Autenticación requerida"},
-        403: {"description": "El operador requiere asignación activa"},
     },
 )
 async def get_schedule(
@@ -95,8 +93,6 @@ async def get_schedule(
         )
     except ValidationError as exc:
         raise ProblemError(422, "validation-error", "Error de validación", str(exc)) from exc
-    except ScheduleAssignmentRequiredError as exc:
-        raise ProblemError(403, "forbidden", "Prohibido", str(exc)) from exc
     return [EventScheduleResponse.model_validate(item) for item in result]
 
 

@@ -83,3 +83,13 @@ class CrewDTO:
     service_category: ServiceCategory
     user_id: UUID | None = None
     is_active: bool = True
+
+
+@dataclass(frozen=True)
+class OperatorDTO:
+    """Usuario ``OPERADOR`` activo y el elenco al que está vinculado, si existe."""
+
+    user_id: UUID
+    full_name: str
+    email: str
+    crew_id: UUID | None

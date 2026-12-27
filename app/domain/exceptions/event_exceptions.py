@@ -21,3 +21,19 @@ class EventResourceConflictError(DomainError):
 
 class BalanceAmountMismatchError(DomainError):
     code = "balance-amount-mismatch"
+
+
+class CrewScheduleOverlapError(DomainError):
+    code = "crew-schedule-overlap"
+
+
+class TransitIntervalInsufficientError(DomainError):
+    code = "transit-interval-insufficient"
+
+    def __init__(self, *, minimum_interval_minutes: int, available_interval_minutes: int) -> None:
+        super().__init__(
+            f"El traslado del elenco requiere {minimum_interval_minutes} minutos y solo hay "
+            f"{available_interval_minutes} disponibles."
+        )
+        self.minimum_interval_minutes = minimum_interval_minutes
+        self.available_interval_minutes = available_interval_minutes

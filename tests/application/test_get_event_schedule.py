@@ -12,7 +12,6 @@ from app.application.dtos.event_schedule_dto import (
 )
 from app.application.use_cases.event.get_event_schedule import (
     GetEventScheduleUseCase,
-    ScheduleAssignmentRequiredError,
 )
 from app.domain.entities.event import Event
 from app.domain.exceptions.resource_exceptions import ValidationError
@@ -101,7 +100,7 @@ async def test_invalid_range_does_not_query_repository() -> None:
 
 async def test_enrichment_and_observations_are_preserved() -> None:
     event = make_event(client_observations="  Gorila al min 45.\nSin reggaetón. ")
-    crew = CrewScheduleDTO(crew_id=uuid4(), leader_name="Luis Torres")
+    crew = CrewScheduleDTO(assignment_id=uuid4(), crew_id=uuid4(), leader_name="Luis Torres")
     quotes = FakeQuoteScheduleReadAdapter(
         {
             event.quote_id: QuoteScheduleDTO(
@@ -151,11 +150,10 @@ async def test_operator_is_restricted_to_own_assignments() -> None:
     assert repo.calls[0][1] == frozenset({own.id})
 
 
-async def test_operator_without_assignments_is_denied_before_query() -> None:
+async def test_operator_without_assignments_gets_an_empty_agenda_without_query() -> None:
     repo = FakeEventRepository([make_event()])
     use_case = GetEventScheduleUseCase(
         repo, FakeQuoteScheduleReadAdapter(), FakeCrewScheduleReadAdapter()
     )
-    with pytest.raises(ScheduleAssignmentRequiredError, match="asignación activa"):
-        await use_case.execute(EventScheduleFilters(), actor(Role.OPERADOR))
+    assert await use_case.execute(EventScheduleFilters(), actor(Role.OPERADOR)) == ()
     assert repo.calls == []

@@ -23,6 +23,7 @@ from app.infrastructure.adapters.primary.web.schemas.crew_schemas import (
     CrewPatchRequest,
     CrewRequest,
     CrewResponse,
+    OperatorResponse,
 )
 from app.infrastructure.di import containers
 
@@ -39,6 +40,15 @@ async def list_crews(
     crews = await use_case.list_crews()
     items = [CrewResponse.model_validate(crew) for crew in crews]
     return CrewListResponse(items=items, total=len(items))
+
+
+# Declarada antes de cualquier ruta /{crew_id} para que no la capture.
+@router.get("/operators", response_model=list[OperatorResponse])
+async def list_operators(
+    context: Annotated[AuthContext, Depends(require_role(*_STAFF))],
+    use_case: Annotated[ManageCrewsUseCase, Depends(containers.get_manage_crews_use_case)],
+) -> list[OperatorResponse]:
+    return [OperatorResponse.model_validate(item) for item in await use_case.list_operators()]
 
 
 @router.post("", response_model=CrewResponse, status_code=201)

@@ -20,6 +20,7 @@ from app.application.dtos.catalog_dto import (
     ExtraDTO,
     InventoryItemDTO,
     InventoryRequirementDTO,
+    OperatorDTO,
     PackageReadDTO,
     ThemeDTO,
 )
@@ -32,6 +33,7 @@ from app.domain.exceptions.resource_exceptions import (
     DuplicateResourceError,
     ResourceNotFoundError,
 )
+from app.domain.value_objects.role import Role
 from app.domain.value_objects.service_category import ServiceCategory
 from app.infrastructure.adapters.secondary.persistence.mappers import catalog_mapper
 from app.infrastructure.adapters.secondary.persistence.models.catalog_models import (
@@ -46,6 +48,8 @@ from app.infrastructure.adapters.secondary.persistence.models.catalog_models imp
 from app.infrastructure.adapters.secondary.persistence.models.event_resource_models import (
     InventoryReservationModel,
 )
+from app.infrastructure.adapters.secondary.persistence.models.role import Role as RoleModel
+from app.infrastructure.adapters.secondary.persistence.models.user import User as UserModel
 
 
 def _crew_to_dto(crew: CrewModel) -> CrewDTO:
@@ -347,6 +351,17 @@ class SqlAlchemyCrewAdminRepository(ICrewAdminPort):
         stmt = select(CrewModel).where(CrewModel.user_id == user_id)
         model = (await self._session.execute(stmt)).scalar_one_or_none()
         return _crew_to_dto(model) if model is not None else None
+
+    async def list_operators(self) -> Sequence[OperatorDTO]:
+        stmt = (
+            select(UserModel.id, UserModel.full_name, UserModel.email, CrewModel.id)
+            .join(RoleModel, RoleModel.id == UserModel.role_id)
+            .outerjoin(CrewModel, CrewModel.user_id == UserModel.id)
+            .where(RoleModel.code == Role.OPERADOR.value, UserModel.is_active.is_(True))
+            .order_by(UserModel.full_name, UserModel.id)
+        )
+        rows = (await self._session.execute(stmt)).all()
+        return tuple(OperatorDTO(*row) for row in rows)
 
     async def create_crew(self, crew: Crew) -> CrewDTO:
         model = CrewModel(

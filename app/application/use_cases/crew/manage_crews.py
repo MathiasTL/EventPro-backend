@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from uuid import UUID
 
-from app.application.dtos.catalog_dto import CrewDTO
+from app.application.dtos.catalog_dto import CrewDTO, OperatorDTO
 from app.application.ports.output.catalog_admin_port import ICrewAdminPort
 from app.application.ports.output.user_repository_port import IUserRepositoryPort
 from app.domain.entities.catalog import Crew
@@ -27,6 +27,9 @@ class ManageCrewsUseCase:
 
     async def list_crews(self, *, include_inactive: bool = False) -> Sequence[CrewDTO]:
         return await self._crews.list_crews(include_inactive=include_inactive)
+
+    async def list_operators(self) -> Sequence[OperatorDTO]:
+        return await self._crews.list_operators()
 
     async def get_crew(self, crew_id: UUID) -> CrewDTO:
         crew = await self._crews.get_crew(crew_id)

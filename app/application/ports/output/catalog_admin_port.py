@@ -17,6 +17,7 @@ from app.application.dtos.catalog_dto import (
     ExtraDTO,
     InventoryItemDTO,
     InventoryRequirementDTO,
+    OperatorDTO,
     PackageReadDTO,
     ThemeDTO,
 )
@@ -123,6 +124,10 @@ class ICrewAdminPort(ABC):
     @abstractmethod
     async def find_crew_by_user(self, user_id: UUID) -> CrewDTO | None:
         """Devuelve el elenco vinculado a un usuario operador, si existe."""
+
+    @abstractmethod
+    async def list_operators(self) -> Sequence[OperatorDTO]:
+        """Usuarios operadores activos, ordenados por nombre, con su elenco vinculado."""
 
     @abstractmethod
     async def create_crew(self, crew: Crew) -> CrewDTO:

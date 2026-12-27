@@ -78,6 +78,7 @@ Esta matriz y la [Especificación de Endpoints REST](01-especificacion-endpoints
 | `PATCH /catalog/inventory-items/{id}` | Sí | Sí | - | - | |
 | `DELETE /catalog/inventory-items/{id}` | Sí | Sí | - | - | Baja lógica. |
 | `GET /crews` | Sí | Sí | - | - | |
+| `GET /crews/operators` | Sí | Sí | - | - | Operadores activos y su elenco vinculado. |
 | `POST /crews` | Sí | Sí | - | - | Vincula el elenco con un usuario `OPERADOR` (`user_id`). |
 | `PATCH /crews/{id}` | Sí | Sí | - | - | |
 
@@ -135,10 +136,10 @@ Esta matriz y la [Especificación de Endpoints REST](01-especificacion-endpoints
 
 | Endpoint | SUPERADMIN | ENCARGADO | OPERADOR | CLIENTE (Token) | Notas |
 | :--- | :---: | :---: | :---: | :---: | :--- |
-| `GET /events/schedule` | Sí | Sí | Propios | - | Filtros: rango de fechas, distrito, temática, estado, elenco. |
+| `GET /events/schedule` | Sí | Sí | Propios | - | Filtros: rango de fechas, distrito, temática, estado, elenco. El operador sin asignaciones recibe `200` con `[]`. |
 | `GET /events/{id}` | Sí | Sí | Propios | - | El operador no ve el teléfono del cliente ni los pagos. |
-| `POST /events/{id}/crew-assignments` | Sí | Sí | - | - | Con override del intervalo (RF-22) audita `OVERRIDE_TRANSIT_INTERVAL`. |
-| `DELETE /events/{id}/crew-assignments/{assignment_id}` | Sí | Sí | - | - | Solo antes de `IN_PROGRESS`. |
+| `POST /events/{id}/crew-assignments` | Sí | Sí | - | - | Traslado fijo de 40 minutos más 30 de descanso. Con override del intervalo (RF-22) audita `OVERRIDE_TRANSIT_INTERVAL`. |
+| `DELETE /events/{id}/crew-assignments/{assignment_id}` | Sí | Sí | - | - | Solo en `AWAITING_SIGNATURE`, `SCHEDULED` o `AWAITING_BALANCE`. |
 | `POST /events/{id}/arrive` | Sí | Sí | Propios | - | `SCHEDULED` → `AWAITING_BALANCE`. |
 | `POST /events/{id}/start` | Sí | Sí | Propios | - | US-17 parcial: saldo verificado por puerto; operador sin asignación recibe `403` antes de buscar el evento. |
 | `POST /events/{id}/check-in-and-collect` | Sí | Sí | Propios | - | Crea un pago `BALANCE` `VERIFIED` con evidencia obligatoria. |

@@ -58,6 +58,8 @@ class Settings(BaseSettings):
     simultaneous_shows_threshold: int = 3
     advance_percent: int = 10
     transit_rest_buffer_minutes: int = 30
+    # Traslado fijo entre shows de un elenco; no se consulta ningún proveedor de mapas.
+    crew_transit_minutes: int = Field(default=40, ge=0)
 
     # --- Cotización y movilidad (E1, valores aprobados por el negocio, RN-03) ---
     advance_deadline_hours: int = Field(default=24, gt=0)

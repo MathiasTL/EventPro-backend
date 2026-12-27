@@ -391,6 +391,11 @@ Los endpoints de lectura de paquetes, temáticas y extras son públicos (los con
   ]
   ```
 
+#### `GET /crews/operators`
+* **Descripción:** Usuarios `OPERADOR` activos, ordenados por nombre, con el elenco al que están vinculados (activo o no).
+* **Seguridad:** Roles `ENCARGADO` o `SUPERADMIN`.
+* **Response `200 OK`:** `[{"user_id": "u-op-01...", "full_name": "Ana Ruiz", "email": "ana@eventpro.pe", "crew_id": null}]`
+
 #### `POST /crews`
 * **Descripción:** Registra un elenco. `user_id` (opcional, único) vincula al elenco con un usuario `OPERADOR`; ese vínculo define los eventos propios que el operador puede ver y operar.
 * **Seguridad:** Roles `ENCARGADO` o `SUPERADMIN`.
@@ -1022,7 +1027,7 @@ Los usuarios `OPERADOR` solo ven y operan los eventos que tienen asignado su ele
       "client_name": "Carlos Rodríguez",
       "package_name": "Hora Loca Medium",
       "theme_name": "Selva",
-      "crews": [{"crew_id": "crew-01...", "leader_name": "Luis Torres"}],
+      "crews": [{"assignment_id": "ca-01...", "crew_id": "crew-01...", "leader_name": "Luis Torres"}],
       "client_observations": "MÚSICA PROHIBIDA: Reggaetón. Salida sorpresa del gorila al min 45.",
       "status": "SCHEDULED",
       "pending_balance_to_collect": 980.50
@@ -1042,7 +1047,7 @@ Los usuarios `OPERADOR` solo ven y operan los eventos que tienen asignado su ele
 > cotización, se usan nombres de respaldo y se registra una advertencia.
 > `ENCARGADO` y `SUPERADMIN` pueden consultar todos los eventos; `OPERADOR` solo
 > los eventos asignados a su elenco activo mediante `crews.user_id` y
-> `crew_assignments`. Sin asignaciones activas recibe `403`.
+> `crew_assignments`. Sin asignaciones activas recibe `200` con `[]`.
 > `client_observations` conserva el texto literal y puede ser `null`; las horas
 > se serializan como `HH:MM` y el saldo como número JSON en PEN, calculado con
 > decimales: `max(final_total_amount - advance_paid - pre_show_balance_paid - extra_hours_amount, 0)`.
@@ -1084,7 +1089,9 @@ Los usuarios `OPERADOR` solo ven y operan los eventos que tienen asignado su ele
   El teléfono del cliente y los pagos se devuelven solo a `ENCARGADO` y `SUPERADMIN`.
 
 #### `POST /events/{id}/crew-assignments`
-* **Descripción:** Asigna un elenco al evento (RF-09, RF-10, RN-05). El sistema calcula el intervalo de tránsito respecto del evento anterior del mismo elenco en el día (tránsito de Google Maps más 30 minutos de desarme y descanso). Si el intervalo disponible es menor que el mínimo, responde `409` (`transit-interval-insufficient`) con el mínimo requerido; el encargado puede reintentar indicando `transit_interval_override_minutes` y `reason` (RF-22, PC-02), lo que registra `OVERRIDE_TRANSIT_INTERVAL` en `audit_logs`.
+* **Descripción:** Asigna un elenco al evento (RF-09, RF-10, RN-05). Un evento admite varios elencos. El elenco debe estar activo y su categoría debe coincidir con la del paquete del evento. Solo en `AWAITING_SIGNATURE`, `SCHEDULED` o `AWAITING_BALANCE`.
+* **Traslado fijo:** el tiempo de tránsito es fijo (`CREW_TRANSIT_MINUTES`, 40 minutos por defecto); no se consulta Google Maps ni otro proveedor. Sumado al margen de desarme y descanso (`TRANSIT_REST_BUFFER_MINUTES`, 30), el mínimo entre shows es de 70 minutos.
+* **Reglas:** se comparan todos los demás eventos no cancelados del elenco, con fecha y hora reales (incluye el cruce de medianoche y los minutos extra). Los solapes se rechazan siempre; dos ventanas contiguas no se solapan. La holgura con el show anterior usa el mínimo de la nueva asignación; la holgura con el siguiente usa el intervalo guardado en la asignación de este (70 si es nulo), que no se modifica. Con override, su valor reemplaza el mínimo previo y reduce el del show siguiente si era mayor, se guarda en la nueva asignación, debe caber en las holguras reales y registra `OVERRIDE_TRANSIT_INTERVAL` en `audit_logs` (RF-22, PC-02). La asignación y el retiro sin override no se auditan.
 * **Seguridad:** Roles `ENCARGADO` o `SUPERADMIN`.
 * **Request Body:**
   ```json
@@ -1094,23 +1101,23 @@ Los usuarios `OPERADOR` solo ven y operan los eventos que tienen asignado su ele
     "reason": null
   }
   ```
-  Con override: `{"crew_id": "crew-01...", "transit_interval_override_minutes": 45, "reason": "Ruta alterna sin tráfico confirmada por el elenco."}` (`reason` obligatorio si hay override).
+  Con override: `{"crew_id": "crew-01...", "transit_interval_override_minutes": 45, "reason": "Ruta alterna sin tráfico confirmada por el elenco."}`. `transit_interval_override_minutes` (0 a 1440) y `reason` (no vacío) van juntos; no se admiten campos adicionales.
 * **Response `201 Created`:**
   ```json
   {
     "assignment_id": "ca-01...",
     "event_id": "evt-77a8...",
     "crew_id": "crew-01...",
-    "transit_interval_minutes": 75,
+    "transit_interval_minutes": 70,
     "transit_interval_overridden": false
   }
   ```
-* **Errores:** `409` (`transit-interval-insufficient`; `duplicate-resource` si el elenco ya está asignado al evento), `422` (`validation-error`, por ejemplo categoría del elenco incompatible con el paquete).
+* **Errores:** `404` (`not-found`, evento o elenco inexistente); `409` (`invalid-event-state`; `duplicate-resource`, elenco ya asignado; `crew-schedule-overlap`; `transit-interval-insufficient`, con `minimum_interval_minutes` y `available_interval_minutes` de la menor holgura que falla); `422` (`validation-error`: cuerpo inválido, elenco inactivo o categoría incompatible).
 
 #### `DELETE /events/{id}/crew-assignments/{assignment_id}`
-* **Descripción:** Quita la asignación de un elenco al evento (solo antes de `IN_PROGRESS`).
+* **Descripción:** Quita la asignación de un elenco al evento, aunque el elenco esté inactivo. Solo en `AWAITING_SIGNATURE`, `SCHEDULED` o `AWAITING_BALANCE`.
 * **Seguridad:** Roles `ENCARGADO` o `SUPERADMIN`.
-* **Response `204 No Content`.** **Errores:** `409` (`invalid-event-state`).
+* **Response `204 No Content`.** **Errores:** `404` (`not-found`, inexistente o de otro evento); `409` (`invalid-event-state`).
 
 #### `POST /events/{id}/start` — US-17 parcial
 * **Descripción:** Inicia desde `SCHEDULED` o `AWAITING_BALANCE`, previa
@@ -1571,6 +1578,8 @@ Todos los errores usan `Content-Type: application/problem+json` con los campos `
 | `not-found` | `404` | El recurso no existe o está fuera del alcance del rol (por ejemplo, un evento no asignado a un `OPERADOR`). |
 | `duplicate-resource` | `409` | Violación de unicidad (correo, teléfono, nombre de catálogo, elenco ya asignado). |
 | `rate-limit-exceeded` | `429` | Se superó el límite de peticiones del endpoint (login, cotización, OTP, enlace de firma). |
+| `crew-schedule-overlap` | `409` | El elenco tiene otro evento que se cruza con el horario; no admite override. |
+| `transit-interval-insufficient` | `409` | La holgura entre shows del elenco es menor que el mínimo. Incluye `minimum_interval_minutes` y `available_interval_minutes`. |
 | `invalid-webhook-signature` | `401` | Falta la cabecera `X-Chatwoot-Signature` o `X-Chatwoot-Timestamp` del webhook de Chatwoot, su HMAC no coincide, la marca de tiempo difiere más de 5 minutos de la hora del servidor o `CHATWOOT_WEBHOOK_SECRET` no está configurado. |
 | `event-queue-unavailable` | `503` | El webhook de Chatwoot era válido pero no se pudo deduplicar o encolar el evento (Redis no disponible). |
 | `invalid-advance-amount` | `400` | El adelanto no es exactamente el 10% del subtotal de servicios. |

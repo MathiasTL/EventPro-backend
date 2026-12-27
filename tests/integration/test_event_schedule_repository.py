@@ -262,8 +262,8 @@ def test_schedule_reads_real_quote_crew_and_operator_scope(database_url: str) ->
                 for role, user_id, status, expected_ids in (
                     (Role.ENCARGADO, encargado, 200, [event.id for event in events]),
                     (Role.OPERADOR, active_operator, 200, [events[0].id]),
-                    (Role.OPERADOR, inactive_operator, 403, []),
-                    (Role.OPERADOR, unassigned_operator, 403, []),
+                    (Role.OPERADOR, inactive_operator, 200, []),
+                    (Role.OPERADOR, unassigned_operator, 200, []),
                 ):
                     token = create_access_token(
                         subject=str(user_id), role=role.value, secret_key=get_settings().secret_key
@@ -274,7 +274,7 @@ def test_schedule_reads_real_quote_crew_and_operator_scope(database_url: str) ->
                         headers={"Authorization": f"Bearer {token}"},
                     )
                     assert response.status_code == status
-                    if status == 200:
+                    if expected_ids:
                         items = response.json()
                         assert [item["event_id"] for item in items] == [
                             str(event_id) for event_id in expected_ids
@@ -289,6 +289,8 @@ def test_schedule_reads_real_quote_crew_and_operator_scope(database_url: str) ->
                         if role is Role.ENCARGADO:
                             assert items[1]["theme_name"] == "Sin temática"
                             assert items[2]["crews"] == []
+                    else:
+                        assert response.json() == []
         finally:
             app.dependency_overrides.clear()
             await engine.dispose()

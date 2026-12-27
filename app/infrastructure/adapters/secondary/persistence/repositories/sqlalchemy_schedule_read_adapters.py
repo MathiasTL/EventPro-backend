@@ -86,6 +86,7 @@ class SqlAlchemyCrewScheduleReadAdapter:
             await self._session.execute(
                 select(
                     CrewAssignmentModel.event_id,
+                    CrewAssignmentModel.id,
                     CrewModel.id,
                     CrewModel.leader_name,
                 )
@@ -96,6 +97,6 @@ class SqlAlchemyCrewScheduleReadAdapter:
             )
         ).all()
         crews: dict[UUID, list[CrewScheduleDTO]] = defaultdict(list)
-        for event_id, crew_id, leader_name in rows:
-            crews[event_id].append(CrewScheduleDTO(crew_id, leader_name))
+        for event_id, assignment_id, crew_id, leader_name in rows:
+            crews[event_id].append(CrewScheduleDTO(assignment_id, crew_id, leader_name))
         return {event_id: tuple(crews[event_id]) for event_id in event_ids}

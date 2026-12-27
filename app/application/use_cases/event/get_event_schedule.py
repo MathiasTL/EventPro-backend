@@ -14,13 +14,6 @@ from app.domain.exceptions.resource_exceptions import ValidationError
 from app.domain.value_objects.role import Role
 
 
-class ScheduleAssignmentRequiredError(PermissionError):
-    """El operador no tiene una asignación que habilite la consulta."""
-
-    def __init__(self) -> None:
-        super().__init__("El operador requiere una asignación activa para consultar el cronograma.")
-
-
 class GetEventScheduleUseCase:
     def __init__(
         self,
@@ -45,7 +38,7 @@ class GetEventScheduleUseCase:
         if actor.role is Role.OPERADOR:
             event_ids = await self._crews.get_assigned_event_ids(actor.user_id)
             if not event_ids:
-                raise ScheduleAssignmentRequiredError
+                return ()
         events = await self._events.list_for_schedule(filters, event_ids=event_ids)
         if not events:
             return ()

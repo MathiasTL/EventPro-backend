@@ -88,6 +88,7 @@ Las variables en blanco (`CHATWOOT_ACCOUNT_ID=`) se leen como no definidas. La U
 * Nota de despliegue: en producción debe fijarse `APP_ENV` con un valor distinto de `development`. El adaptador de mensajería falso (solo desarrollo y pruebas) registra el contenido de los mensajes (incluidos los códigos OTP) cuando `APP_ENV=development`, que es el valor por defecto.
 * `ADVANCE_PERCENT`: Porcentaje del adelanto sobre servicios base (por defecto `10`).
 * `TRANSIT_REST_BUFFER_MINUTES`: Minutos mínimos de margen para descanso y desarme entre shows sucesivos (por defecto `30`).
+* `CREW_TRANSIT_MINUTES`: Tiempo de traslado **fijo** entre shows de un mismo elenco (por defecto `40`); no se consulta ningún proveedor de mapas. Se suma al margen anterior (mínimo total: 70 minutos).
 * `OUTBOX_BATCH_SIZE`: Mensajes que el worker reserva en cada ciclo de despacho de la cola de mensajes salientes (por defecto `20`).
 * `OUTBOX_LEASE_SECONDS`: Vencimiento de la reserva de un mensaje; debe superar el tiempo máximo de un ciclo de despacho (por defecto `60`). Si el worker termina antes de guardar el resultado, el mensaje se envía de nuevo al vencer la reserva (entrega al menos una vez).
 * `OUTBOX_MAX_ATTEMPTS`: Intentos por mensaje: el primer envío más cinco reintentos, con espera de 30 s, 2 min, 10 min, 30 min y 2 h (por defecto `6`).

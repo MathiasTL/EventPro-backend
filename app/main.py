@@ -19,6 +19,7 @@ from app.infrastructure.adapters.primary.web.v1 import (
     contract_signing_router,
     contracts_router,
     conversations_router,
+    crew_assignments_router,
     crew_router,
     dashboard_router,
     events_router,
@@ -95,6 +96,7 @@ def create_app() -> FastAPI:
     application.include_router(dashboard_router.router, prefix=settings.api_v1_prefix)
     application.include_router(catalog_router.router, prefix=settings.api_v1_prefix)
     application.include_router(crew_router.router, prefix=settings.api_v1_prefix)
+    application.include_router(crew_assignments_router.router, prefix=settings.api_v1_prefix)
     application.include_router(overrides_router.router, prefix=settings.api_v1_prefix)
     application.include_router(payments_router.router, prefix=settings.api_v1_prefix)
     application.include_router(budgets_router.router, prefix=settings.api_v1_prefix)
